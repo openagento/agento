@@ -23,10 +23,10 @@ export function useJobColumns(open?: (j: JobHead) => void): Column<JobHead>[] {
   const { duration } = useFormat();
   return [
     { id: "id", header: t("jobs.column.id"), cell: (j) => j.id, sortValue: (j) => j.id },
-    { id: "type", header: t("jobs.column.type"), cell: (j) => j.type, sortValue: (j) => j.type },
+    { id: "type", header: t("jobs.column.type"), cell: (j) => clip(j.type), sortValue: (j) => j.type },
     { id: "status", header: t("jobs.column.status"), cell: (j) => whole(<StatusBadge tone={jobTone(j.status)}>{statusText(j.status)}</StatusBadge>), sortValue: (j) => j.status },
-    { id: "view", header: t("jobs.column.view"), cell: (j) => j.agent_view_code ?? "—", sortValue: (j) => j.agent_view_code ?? "" },
-    { id: "ref", header: t("jobs.column.ref"), cell: (j) => <Text size="sm" lineClamp={2} style={{ overflowWrap: "break-word" }}>{j.reference_id ?? "—"}</Text>, sortValue: (j) => j.reference_id ?? "" },
+    { id: "view", header: t("jobs.column.view"), cell: (j) => clip(j.agent_view_code), sortValue: (j) => j.agent_view_code ?? "" },
+    { id: "ref", header: t("jobs.column.ref"), cell: (j) => clip(j.reference_id), sortValue: (j) => j.reference_id ?? "" },
     { id: "created", header: t("jobs.column.created"), cell: (j) => when(j.created_at), sortValue: (j) => j.created_at ?? "", nowrap: true },
     { id: "duration", header: t("jobs.column.duration"), cell: (j) => duration(durationOf(j)), sortValue: (j) => durationOf(j) ?? -1 },
     ...(open ? [{ id: "actions", header: t("jobs.column.actions"), cell: (j: JobHead) => <IconAction label={t("jobs.details")} icon={<Eye size={16} />} onClick={() => open(j)} /> }] : []),
@@ -41,16 +41,21 @@ const DEFAULT_VISIBLE = ["id", "type", "status", "view", "ref", "created", "dura
 // Per browser: a viewer's convenience, not shared state. Mantine's hook catches a storage that throws.
 const STORAGE_KEY = "agento.admin.jobs.columns";
 
-const text = (v: string | null) => v ?? "—";
+// A free-text value (reference, type, view, error class) has no bound: one long id would push the
+// whole grid wide. It is cut to one line with an ellipsis, and the full value is the tooltip.
+const CLIP = "16rem";
+const clip = (v: string | null | undefined) => (
+  <Text size="sm" truncate maw={CLIP} title={v ?? undefined}>{v ?? "—"}</Text>
+);
 // The columns the API sends but the Dashboard does not have (JobRow fields only).
 const extraColumns = (t: Translate, count: (v: number | null) => string): Column<JobRow>[] => [
-  { id: "source", header: t("jobs.column.source"), cell: (j) => text(j.source), sortValue: (j) => j.source },
-  { id: "agent_type", header: t("jobs.column.agent_type"), cell: (j) => text(j.agent_type), sortValue: (j) => j.agent_type ?? "" },
+  { id: "source", header: t("jobs.column.source"), cell: (j) => clip(j.source), sortValue: (j) => j.source },
+  { id: "agent_type", header: t("jobs.column.agent_type"), cell: (j) => clip(j.agent_type), sortValue: (j) => j.agent_type ?? "" },
   { id: "started", header: t("jobs.column.started"), cell: (j) => when(j.started_at), sortValue: (j) => j.started_at ?? "", nowrap: true },
   { id: "finished", header: t("jobs.column.finished"), cell: (j) => when(j.finished_at), sortValue: (j) => j.finished_at ?? "", nowrap: true },
   { id: "input_tokens", header: t("jobs.column.input_tokens"), cell: (j) => count(j.input_tokens), sortValue: (j) => j.input_tokens ?? -1, nowrap: true },
   { id: "output_tokens", header: t("jobs.column.output_tokens"), cell: (j) => count(j.output_tokens), sortValue: (j) => j.output_tokens ?? -1, nowrap: true },
-  { id: "error_class", header: t("jobs.column.error_class"), cell: (j) => text(j.error_class), sortValue: (j) => j.error_class ?? "", nowrap: true },
+  { id: "error_class", header: t("jobs.column.error_class"), cell: (j) => clip(j.error_class), sortValue: (j) => j.error_class ?? "", nowrap: true },
 ];
 
 /** Known ids only, in ORDER; a value that leaves none (corrupt, renamed ids) is the default. */
