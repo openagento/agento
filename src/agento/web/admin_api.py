@@ -130,7 +130,7 @@ def credentials(req: Request) -> Response:
     usage = ("token_limit", "tokens_used", "call_count", "pct_free")
     # `limits` is what credential:limits read from the provider: windows and a balance, no secret.
     return Response(200, [{**_credential_head(t), **{k: t[k] for k in usage}, "type": t.get("type"),
-                           "limits": t.get("limits"), "limits_at": _ts(t.get("limits_at"))}
+                           "priority": t["priority"], "limits": t.get("limits"), "limits_at": _ts(t.get("limits_at"))}
                           for t in data.get_credentials_with_usage(req.conn)])
 
 
@@ -157,14 +157,27 @@ def disable_credential(req: Request) -> Response:
     return _credential_write(req, data.do_deregister_credential)
 
 
-def _interactive_oauth_scopes() -> set[str]:
-    # From the di.json declarations, without importing a harness module (web loads none).
-    from agento.framework.harness import CredentialRegistrationMode, enumerate_harness_declarations
+def _registration_modes() -> dict[str, set[str]]:
+    # From the di.json declarations, without importing a harness module (web loads none) (PLC).
+    from agento.framework.harness import enumerate_harness_declarations
     from agento.framework.module_discovery import resolve_module_root
 
-    return {p.credential_scope for d in enumerate_harness_declarations(resolve_module_root())
-            for p in d.descriptor.providers
-            if p.credential_scope and CredentialRegistrationMode.INTERACTIVE_OAUTH in p.registration_modes}
+    modes: dict[str, set[str]] = {}
+    for d in enumerate_harness_declarations(resolve_module_root()):
+        for p in d.descriptor.providers:
+            if p.credential_scope:
+                modes.setdefault(p.credential_scope, set()).update(str(m) for m in p.registration_modes)
+    return modes
+
+
+# The panel offers these two modes only; a token mode has no panel form.
+_PANEL_MODES = ("interactive_oauth", "api_key")
+
+
+def credential_scopes(req: Request) -> Response:
+    return Response(200, [{"scope": scope, "modes": sorted(m for m in modes if m in _PANEL_MODES)}
+                          for scope, modes in sorted(_registration_modes().items())
+                          if any(m in _PANEL_MODES for m in modes)])
 
 
 _LOGIN_REFUSED = {
@@ -176,28 +189,94 @@ _LOGIN_REFUSED = {
 }
 # Printable ASCII with no space; encrypted, it fits credential_login.code_box.
 _LOGIN_CODE = re.compile(r"[!-~]{1,300}")
+# 1 to 100 characters, no control character (the label shows in the panel and in logs).
+_LABEL_TEXT = re.compile(r"[^\x00-\x1f\x7f-\x9f]{1,100}")
 
 
 def start_credential_login(req: Request) -> Response:
     from agento.framework.agent_manager import credential_login
 
-    result = credential_login.request_login(req.conn, int(req.params["id"]), req.session.user.id,
-                                            _interactive_oauth_scopes())
+    oauth = {scope for scope, modes in _registration_modes().items() if "interactive_oauth" in modes}
+    result = credential_login.request_login(req.conn, int(req.params["id"]), req.session.user.id, oauth)
     if isinstance(result, str):
         status, message, code = _LOGIN_REFUSED[result]
         return error(status, message, code=code)
     return Response(201, {"id": result})
 
 
-def credential_login_state(req: Request) -> Response:
+def _priority_invalid() -> Response:
+    return error(400, "priority must be an integer from 0 to 1000", code="CREDENTIAL_PRIORITY_INVALID")
+
+
+def _text(body: dict, key: str) -> str | None:
+    value = body.get(key)
+    return value.strip() if isinstance(value, str) else None
+
+
+def register_credential(req: Request) -> Response:
+    """Start a sign-in that makes a NEW credential. The secret goes to the login row, encrypted,
+    and is never in an answer or a log (SEC-6)."""
+    from agento.framework.agent_manager import credential_login
+    from agento.framework.agent_manager.credential_store import validate_priority
+
+    body = _body(req)
+    scope, label, mode, secret = _text(body, "scope"), _text(body, "label"), body.get("mode"), body.get("secret")
+    if not scope or not label or not _LABEL_TEXT.fullmatch(label) or mode not in _PANEL_MODES:
+        return error(400, "scope, label and mode are not valid", code="INVALID_REQUEST")
+    if mode == "api_key":
+        secret = _text(body, "secret")
+        if not secret or not _LOGIN_CODE.fullmatch(secret):
+            return error(400, "the secret must be 1 to 300 printable characters with no space", code="INVALID_REQUEST")
+    elif secret is not None:
+        return error(400, "this mode takes no secret", code="INVALID_REQUEST")
+    try:
+        priority = validate_priority(body.get("priority"))
+    except ValueError:
+        return _priority_invalid()
+    result = credential_login.request_registration(
+        req.conn, scope=scope, label=label, mode=mode, priority=priority, secret=secret,
+        user_id=req.session.user.id, modes=_registration_modes())
+    if isinstance(result, tuple):
+        holder = result[1]
+        return error(409, "this name is taken", code="CREDENTIAL_LABEL_TAKEN", params={"id": holder},
+                     extra={"credential_id": holder})
+    if result == "unsupported":
+        return error(400, "this scope and mode cannot be registered from the panel", code="REGISTRATION_UNSUPPORTED")
+    if result == "active":
+        return error(409, "a sign-in for this credential is already running", code="LOGIN_ALREADY_RUNNING")
+    return Response(201, {"login_id": result})
+
+
+def set_credential_priority(req: Request) -> Response:
+    from agento.framework.agent_manager import credential_store
+
+    try:
+        priority = credential_store.validate_priority(_body(req).get("priority"))
+    except ValueError:
+        return _priority_invalid()
+    return _credential_write(req, lambda conn, cid: data.do_set_credential_priority(conn, cid, priority))
+
+
+def _login_row(req: Request) -> dict | None:
+    """The login row the user may reach, else ``None`` (404). A user with `edit` reaches any
+    login. One with `create` only reaches the new-credential login that user started: the row
+    is the check, so another's id looks like no row (SEC-7)."""
     from agento.framework.agent_manager import credential_login
 
     row = credential_login.get_login(req.conn, int(req.params["id"]))
+    if row is None or accounts.may(req.conn, req.session.user, _CRED_EDIT):
+        return row
+    return row if bool(row["is_new"]) and row["created_by"] == req.session.user.id else None
+
+
+def credential_login_state(req: Request) -> Response:
+    row = _login_row(req)
     if row is None:
         return error(404, "not found", code="NOT_FOUND")
     return Response(200, {"status": row["status"], "verify_url": row["verify_url"], "user_code": row["user_code"],
                           "needs_code": bool(row["needs_code"]), "error_code": row["error_code"],
-                          "expires_at": _ts(row["expires_at"])})
+                          "expires_at": _ts(row["expires_at"]), "credential_id": row["credential_id"],
+                          "conflict_label": row["conflict_label"], "is_new": bool(row["is_new"])})
 
 
 def credential_login_code(req: Request) -> Response:
@@ -206,7 +285,7 @@ def credential_login_code(req: Request) -> Response:
     code = _body(req).get("code")
     if not isinstance(code, str) or not _LOGIN_CODE.fullmatch(code):
         return error(400, "the code must be 1 to 300 printable characters with no space", code="LOGIN_CODE_INVALID")
-    refused = credential_login.put_code(req.conn, int(req.params["id"]), code)
+    refused = "not_found" if _login_row(req) is None else credential_login.put_code(req.conn, int(req.params["id"]), code)
     if refused == "not_found":
         return error(404, "not found", code="NOT_FOUND")
     if refused:
@@ -217,7 +296,7 @@ def credential_login_code(req: Request) -> Response:
 def cancel_credential_login(req: Request) -> Response:
     from agento.framework.agent_manager import credential_login
 
-    if not credential_login.cancel_login(req.conn, int(req.params["id"])):
+    if _login_row(req) is None or not credential_login.cancel_login(req.conn, int(req.params["id"])):
         return error(404, "not found", code="NOT_FOUND")
     return Response(204)
 
@@ -543,6 +622,8 @@ _ROLE = r"/api/admin/roles/(?P<code>[a-z][a-z0-9_]{1,15})"
 _CRED = r"/api/admin/credentials/(?P<id>[0-9]{1,10})"
 _LOGIN = r"/api/admin/credential-logins/(?P<id>[0-9]{1,19})"
 _CRED_EDIT = "admin.credentials.edit"
+_CRED_CREATE = "admin.credentials.create"
+_LOGIN_ACL = (_CRED_EDIT, _CRED_CREATE)
 _TOOL = r"/api/admin/tools/(?P<id>[0-9]{1,10})"
 _LABEL = r"/api/admin/tool-labels/(?P<id>[0-9]{1,10})"
 _CLASSIFY = "admin.tools.classify"
@@ -555,12 +636,15 @@ ROUTES: list[Route] = [
     _r("GET", r"/api/admin/jobs/(?P<id>[0-9]{1,19})", job_detail, acl="admin.jobs"),
     _r("GET", "/api/admin/agents", agents, acl="admin.agents"),
     _r("GET", "/api/admin/credentials", credentials, acl="admin.credentials"),
+    _r("GET", "/api/admin/credential-scopes", credential_scopes, acl=_CRED_CREATE),
+    _r("POST", "/api/admin/credentials", register_credential, json_body=True, acl=_CRED_CREATE),
+    _r("POST", _CRED + "/priority", set_credential_priority, json_body=True, acl=_CRED_EDIT),
     _r("POST", _CRED + "/clear-error", clear_credential_error, acl=_CRED_EDIT),
     _r("POST", _CRED + "/disable", disable_credential, acl=_CRED_EDIT),
     _r("POST", _CRED + "/login", start_credential_login, acl=_CRED_EDIT),
-    _r("GET", _LOGIN, credential_login_state, acl=_CRED_EDIT),
-    _r("POST", _LOGIN + "/code", credential_login_code, json_body=True, acl=_CRED_EDIT),
-    _r("POST", _LOGIN + "/cancel", cancel_credential_login, acl=_CRED_EDIT),
+    _r("GET", _LOGIN, credential_login_state, acl=_LOGIN_ACL),
+    _r("POST", _LOGIN + "/code", credential_login_code, json_body=True, acl=_LOGIN_ACL),
+    _r("POST", _LOGIN + "/cancel", cancel_credential_login, acl=_LOGIN_ACL),
     _r("GET", "/api/admin/tools", tools, acl="admin.tools"),
     _r("PATCH", _TOOL + "/classification", classify_tool, json_body=True, acl=_CLASSIFY),
     _r("GET", "/api/admin/tool-labels", tool_labels, acl="admin.tools"),

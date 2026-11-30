@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Ban, ChartColumn, Eraser, LogIn } from "lucide-react";
-import { Anchor, Drawer, Group, Modal, Progress, Stack, Table, Text, Tooltip } from "@mantine/core";
+import { Drawer, Group, Modal, Progress, Stack, Table, Text, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { apiFetch, useErrorText, useMutation, useQuery, useQueryClient } from "@agento/api";
+import { apiFetch, useCan, useErrorText, useMutation, useQuery, useQueryClient } from "@agento/api";
 import {
-  Button, ConfirmDialog, CopyButton, DataTable, IconAction, numberFormat, PageHeader, StatusBadge, TextField, Timestamp, useFormat, useLocale, useLookup, useT, withElements,
+  Button, ConfirmDialog, DataTable, IconAction, numberFormat, PageHeader, StatusBadge, Timestamp, useFormat, useLocale, useLookup, useT, withElements,
   type Column, type Translate,
 } from "@agento/ui";
-import css from "./Credentials.module.css";
+import { AddCredentialModal, LoginSteps, PriorityCell, useLeaveLogin } from "./CredentialAdd";
 import { whole } from "./shared";
 
 interface LimitWindow { label: string; used_pct: number; resets_at: string | null }
@@ -18,7 +18,7 @@ export interface Credential {
   id: number; scope: string; label: string; status: string; enabled: boolean; type: string;
   error_source: "auto" | "operator" | null; used_at: string | null; expires_at: string | null;
   token_limit: number; tokens_used: number; call_count: number; pct_free: number;
-  limits: Limits | null; limits_at: string | null;
+  limits: Limits | null; limits_at: string | null; priority: number;
 }
 
 /** The error state is `status`, as in the TUI; a stale message on an ok credential is not an error. */
@@ -79,111 +79,16 @@ function FreeCell({ c }: { c: Credential }) {
   return "—";
 }
 
-interface Login {
-  status: "pending" | "starting" | "waiting" | "verifying" | "done" | "failed" | "cancelled";
-  verify_url: string | null; user_code: string | null; needs_code: boolean; error_code: string | null; expires_at: string;
-}
-const ACTIVE = new Set<Login["status"]>(["pending", "starting", "waiting", "verifying"]);
-/** `error_code` is a fixed word from the worker; CLI output never reaches the panel (SEC-6). */
-const loginErrors = (t: Translate): Record<string, string> => ({
-  expired: t("credentials.login.error.expired"),
-  cli_failed: t("credentials.login.error.cli_failed"),
-  bad_url: t("credentials.login.error.bad_url"),
-  disabled: t("credentials.login.error.disabled"),
-  busy: t("credentials.login.error.busy"),
-  unsupported: t("credentials.login.error.unsupported"),
-  abandoned: t("credentials.login.error.abandoned"),
-});
-const loginFailure = (t: Translate, l: Login) => l.status === "cancelled"
-  ? t("credentials.login.cancelled") : loginErrors(t)[l.error_code ?? ""] ?? t("credentials.login.failed");
-// The server takes 1–300 printable ASCII characters with no space (RSA-OAEP seals at most 318 bytes).
-const CODE = /^[\x21-\x7e]{1,300}$/;
-
-function CodeForm({ loginId }: { loginId: number }) {
-  const t = useT("panel");
-  const errorText = useErrorText("panel");
-  const [code, setCode] = useState("");
-  const [invalid, setInvalid] = useState(false);
-  const send = useMutation({
-    mutationFn: (value: string) => apiFetch(`/api/admin/credential-logins/${loginId}/code`, { method: "POST", json: { code: value } }),
-  });
-  if (send.isSuccess) return <Text>{t("credentials.login.checking")}</Text>;
-  const save = () => {
-    const value = code.trim();
-    setInvalid(!CODE.test(value));
-    if (CODE.test(value)) send.mutate(value);
-    else send.reset();
-  };
-  const error = invalid ? t("credentials.login.code_invalid")
-    : send.error ? errorText(send.error, "credentials.login.code_failed") : null;
-  return (
-    <form className="ag-stack" onSubmit={(e) => { e.preventDefault(); save(); }}>
-      <TextField label={t("credentials.login.code_label")} value={code} error={error} autoComplete="off"
-        onChange={(e) => setCode(e.currentTarget.value)} />
-      <Group><Button type="submit" variant="primary" disabled={send.isPending}>{t("action.save")}</Button></Group>
-    </form>
-  );
-}
-
 function LoginModal({ c, loginId, startError, onRetry, onClose }: {
   c: Credential | null; loginId: number | null; startError: string | null; onRetry: () => void; onClose: () => void;
 }) {
-  const qc = useQueryClient();
   const t = useT("panel");
-  const errorText = useErrorText("panel");
-  const poll = useQuery({
-    queryKey: ["credential-login", loginId],
-    queryFn: ({ signal }) => apiFetch<Login>(`/api/admin/credential-logins/${loginId}`, { signal }),
-    enabled: loginId !== null,
-    refetchInterval: (q) => (q.state.data && !ACTIVE.has(q.state.data.status) ? false : 2000),
-  });
-  const l = loginId === null ? undefined : poll.data;
-  useEffect(() => {
-    if (l?.status === "done") void qc.invalidateQueries({ queryKey: ["admin-credentials"] });
-  }, [l?.status, qc]);
-  const close = () => {
-    // A login still running holds the CLI and blocks a new one: closing cancels it. No answer yet = running.
-    if (loginId !== null && (!l || ACTIVE.has(l.status))) {
-      apiFetch(`/api/admin/credential-logins/${loginId}/cancel`, { method: "POST" })
-        .catch((e) => notifications.show({ color: "red", message: errorText(e, "credentials.login.cancel_failed") }));
-    }
-    // The limits are read just after the login commits (core observer), so read the list again.
-    if (l?.status === "done") void qc.invalidateQueries({ queryKey: ["admin-credentials"] });
-    onClose();
-  };
-  const retry = <Group><Button variant="primary" onClick={onRetry}>{t("credentials.login.retry")}</Button></Group>;
-  let body: ReactNode;
-  if (startError) body = <><Text>{startError}</Text>{retry}</>;
-  else if (!l || l.status === "pending" || l.status === "starting") body = <Text>{t("credentials.login.starting")}</Text>;
-  else if (l.status === "waiting") body = (
-    <>
-      {l.verify_url && (
-        <Anchor href={l.verify_url} target="_blank" rel="noopener noreferrer">{t("credentials.login.open_page")}</Anchor>
-      )}
-      {l.user_code && (
-        <Group gap="xs"><Text>{t("credentials.login.enter_code")}</Text><code>{l.user_code}</code><CopyButton value={l.user_code} /></Group>
-      )}
-      {l.needs_code && loginId !== null && <CodeForm key={loginId} loginId={loginId} />}
-    </>
-  );
-  else if (l.status === "verifying") body = <Text>{t("credentials.login.checking")}</Text>;
-  else if (l.status === "done") body = (
-    <div className={css.done} role="status">
-      <svg className={css.mark} viewBox="0 0 52 52" aria-hidden="true">
-        <circle cx="26" cy="26" r="23" pathLength={1} />
-        <path d="M15 27l7 7 15-15" pathLength={1} />
-      </svg>
-      <Text>{t("credentials.login.done")}</Text>
-    </div>
-  );
-  else body = <><Text>{loginFailure(t, l)}</Text>{retry}</>;
+  const leave = useLeaveLogin();
+  const close = () => { leave(loginId); onClose(); };
   return (
     <Modal opened={c !== null} onClose={close} title={c ? t("credentials.login.title", { label: c.label }) : ""} centered
       closeButtonProps={{ "aria-label": t("action.close") }}>
-      <div className="ag-stack">
-        {poll.error && <Text c="red">{errorText(poll.error, "credentials.login.status_failed")}</Text>}
-        {body}
-      </div>
+      <LoginSteps loginId={loginId} startError={startError} onRetry={onRetry} />
     </Modal>
   );
 }
@@ -199,6 +104,7 @@ function UsageDrawer({ c, onClose }: { c: Credential | null; onClose: () => void
     { id: "scope", label: t("credentials.column.scope"), value: c.scope },
     { id: "label", label: t("credentials.column.label"), value: c.label },
     { id: "status", label: t("credentials.column.status"), value: credentialBadge(t, c) },
+    { id: "priority", label: t("credentials.column.priority"), value: number(c.priority) },
     { id: "used", label: t("credentials.column.used"), value: when(c.used_at) },
     { id: "expires", label: t("credentials.column.expires"), value: when(c.expires_at) },
     { id: "token_limit", label: t("credentials.fact.token_limit"), value: c.token_limit ? number(c.token_limit) : t("credentials.fact.token_limit_none") },
@@ -245,6 +151,9 @@ export function Credentials() {
   const [action, setAction] = useState<Action | null>(null);
   const [detail, setDetail] = useState<Credential | null>(null);
   const [relogin, setRelogin] = useState<Credential | null>(null);
+  const canCreate = useCan("admin.credentials.create");
+  // A new modal per opening: each one starts with an empty form.
+  const [adding, setAdding] = useState({ opened: false, key: 0 });
   // Each opening of the login modal is one attempt; a credential id alone does not tell a closed
   // attempt from a reopened one.
   const attempts = useRef(0);
@@ -277,6 +186,7 @@ export function Credentials() {
     { id: "scope", header: t("credentials.column.scope"), cell: (c) => <code>{c.scope}</code>, sortValue: (c) => c.scope },
     { id: "label", header: t("credentials.column.label"), cell: (c) => c.label, sortValue: (c) => c.label },
     { id: "status", header: t("credentials.column.status"), cell: (c) => whole(credentialBadge(t, c)), sortValue: (c) => c.status },
+    { id: "priority", header: t("credentials.column.priority"), cell: (c) => <PriorityCell c={c} />, sortValue: (c) => c.priority },
     { id: "used", header: t("credentials.column.used"), cell: (c) => when(c.used_at), sortValue: (c) => c.used_at ?? "" },
     { id: "expires", header: t("credentials.column.expires"), cell: (c) => when(c.expires_at), sortValue: (c) => c.expires_at ?? "" },
     { id: "used24", header: t("credentials.column.used24"), cell: (c) => number(c.tokens_used), sortValue: (c) => c.tokens_used },
@@ -293,7 +203,9 @@ export function Credentials() {
 
   return (
     <div className="ag-stack">
-      <PageHeader title={t("credentials.title")} description={t("credentials.description")} />
+      <PageHeader title={t("credentials.title")} description={t("credentials.description")} actions={canCreate && (
+        <Button variant="primary" onClick={() => setAdding((a) => ({ opened: true, key: a.key + 1 }))}>{t("credentials.add.title")}</Button>
+      )} />
       <DataTable caption={t("credentials.title")} columns={columns} rows={creds.data} rowKey={(c) => String(c.id)}
         onRowActivate={setDetail} loading={creds.isPending} error={creds.error ? errorText(creds.error, "credentials.load_failed") : null}
         onRetry={() => void creds.refetch()} emptyTitle={t("credentials.empty")} />
@@ -310,6 +222,7 @@ export function Credentials() {
       <LoginModal c={relogin} loginId={start.data?.id ?? null} startError={start.error ? errorText(start.error, "credentials.login.start_failed") : null}
         onRetry={() => relogin && beginLogin(relogin)}
         onClose={() => { open.current = null; setRelogin(null); start.reset(); }} />
+      {canCreate && <AddCredentialModal key={adding.key} opened={adding.opened} onClose={() => setAdding((a) => ({ ...a, opened: false }))} />}
     </div>
   );
 }

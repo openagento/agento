@@ -1,16 +1,18 @@
 import { fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Credentials, freeColor, isStale } from "./Credentials";
+import { queryClient } from "@agento/api";
 import { renderAt, renderInLocale, stubApi, teardown } from "./testing";
 
 const cred = (id: number, over: object = {}) => ({
   id, scope: "claude", label: `c${id}`, status: "ok", enabled: true, error_source: null,
   used_at: null, expires_at: null, token_limit: 1000, tokens_used: 100, call_count: 3, pct_free: 90,
-  type: "oauth", limits: null, limits_at: null, ...over,
+  type: "oauth", limits: null, limits_at: null, priority: 0, ...over,
 });
 const login = (over: object = {}) => ({
   status: "waiting", verify_url: null, user_code: null, needs_code: false, error_code: null,
-  expires_at: "2026-10-04T12:15:00Z", ...over,
+  expires_at: "2026-10-04T12:15:00Z", credential_id: null, conflict_label: null, is_new: false, ...over,
 });
 const two = { windows: [
   { label: "5h", used_pct: 25, resets_at: "2026-10-04T15:00:00Z" },
@@ -113,15 +115,17 @@ describe("Credentials", () => {
   });
 
   it("in a language with its own digits, no number of the grid or the drawer keeps an ASCII digit", async () => {
-    await stubApi({ "/api/admin/credentials": [cred(1, { label: "main", tokens_used: 1234567, limits: two, limits_at: new Date().toISOString() })] });
+    await stubApi({ "/api/admin/credentials": [cred(1, { label: "main", priority: 12, tokens_used: 1234567, limits: two, limits_at: new Date().toISOString() })] });
     renderInLocale("fa", "/admin/credentials", <Credentials />);
-    const numericCells = (await screen.findAllByRole("cell")).slice(5, 7).map((cell) => cell.textContent);
+    const numericCells = (await screen.findAllByRole("cell")).slice(6, 8).map((cell) => cell.textContent);
     expect(numericCells).toEqual(["۱٬۲۳۴٬۵۶۷", "5h۷۵٪Week۸٪"]);
+    expect(screen.getAllByRole("cell")[3]).toHaveTextContent("۱۲");
     fireEvent.click(screen.getByRole("button", { name: "Usage" }));
     const d = within(await screen.findByRole("dialog"));
     const fact = (name: string) => d.getByRole("rowheader", { name }).nextElementSibling?.textContent;
     expect([fact("Token limit (24h)"), fact("Tokens used (24h)"), fact("Calls (24h)"), fact("Local limit (24h)")])
       .toEqual(["۱٬۰۰۰", "۱٬۲۳۴٬۵۶۷", "۳", "۹۰٪"]);
+    expect(fact("Priority")).toBe("۱۲");
     expect(fact("Week")).toBe("۸٪ free, reset time unknown");
   });
 
@@ -136,6 +140,7 @@ describe("Credentials", () => {
     expect(d.getByText(/75% free, resets/)).toBeInTheDocument();
     expect(d.getByText(/8% free, reset time unknown/)).toBeInTheDocument();
     expect(d.getByText("Checked")).toBeInTheDocument();
+    expect(d.getByRole("rowheader", { name: "Priority" }).nextElementSibling).toHaveTextContent("0");
   });
 
   it("Re-login shows only on an enabled OAuth credential", async () => {
@@ -306,5 +311,324 @@ describe("Credentials", () => {
     await within(await screen.findByRole("dialog")).findByText("A sign-in for this credential is already in progress.");
     first({ id: 21 });
     await vi.waitFor(() => expect(api.calls("POST", "/api/admin/credential-logins/21/cancel")).toHaveLength(1));
+  });
+
+  it("priority: Enter saves, Esc does not, the click does not open the drawer, out of range shows the error", async () => {
+    const api = await stubApi({ "/api/admin/credentials": [cred(1, { priority: 3 })], "POST /api/admin/credentials/1/priority": null });
+    renderAt("/admin/credentials", <Credentials />);
+    const open = async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Change the priority of c1 (3)" }));
+      return screen.findByLabelText("Priority");
+    };
+    let field = await open();
+    await vi.waitFor(() => expect(field).toHaveFocus());
+    expect(screen.queryByRole("dialog", { name: "Credential c1" })).toBeNull();
+    fireEvent.change(field, { target: { value: "9" } });
+    fireEvent.keyDown(field, { key: "Escape" });
+    await vi.waitFor(() => expect(screen.queryByLabelText("Priority")).toBeNull());
+    field = await open();
+    fireEvent.change(field, { target: { value: "1001" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(await screen.findByText("The priority must be a whole number from 0 to 1000.")).toBeInTheDocument();
+    fireEvent.change(field, { target: { value: "7" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await vi.waitFor(() => expect(api.calls("POST", "/api/admin/credentials/1/priority")).toHaveLength(1));
+    expect(api.calls("POST", "/api/admin/credentials/1/priority")[0].body).toEqual({ priority: 7 });
+    await vi.waitFor(() => expect(api.calls("GET", "/api/admin/credentials")).toHaveLength(2));
+    expect(screen.queryByRole("dialog", { name: "Credential c1" })).toBeNull();
+  });
+
+  it("priority: the hover tip shows on hover, and is gone while the popover is open", async () => {
+    await stubApi({ "/api/admin/credentials": [cred(1, { priority: 3 })] });
+    renderAt("/admin/credentials", <Credentials />);
+    const btn = await screen.findByRole("button", { name: "Change the priority of c1 (3)" });
+    await userEvent.hover(btn);
+    expect(await screen.findByText("Change priority")).toBeInTheDocument();
+    await userEvent.click(btn);
+    await screen.findByLabelText("Priority");
+    await vi.waitFor(() => expect(screen.queryByText("Change priority")).toBeNull());
+  });
+
+  it("without edit the priority is a number, not a button", async () => {
+    await stubApi({ "/api/admin/credentials": [cred(1, { priority: 3 })] }, ["admin.credentials"]);
+    renderAt("/admin/credentials", <Credentials />);
+    expect(await screen.findByRole("columnheader", { name: "Priority" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Change the priority/ })).toBeNull();
+    expect(screen.getAllByRole("cell")[3]).toHaveTextContent("3");
+  });
+});
+
+const SCOPES = [
+  { scope: "claude", modes: ["interactive_oauth"] },
+  { scope: "codex", modes: ["api_key", "interactive_oauth"] },
+  { scope: "openrouter", modes: ["api_key"] },
+];
+/** The key field; a Type control may also hold an "API key" radio. */
+const KEY = { selector: "input[type=password]" };
+const refused = (status: number, body: object) => () => new Response(JSON.stringify({ error: "server words", ...body }), { status });
+
+/** Opens the add modal and fills the form; `secret` only for an API-key scope. */
+async function fillForm({ scope, label, priority, secret, add = "Add credential", names = { scope: "Scope", label: "Label", priority: "Priority", secret: "API key" } }: {
+  scope: string; label: string; priority?: string; secret?: string; add?: string;
+  names?: { scope: string; label: string; priority: string; secret: string };
+}) {
+  fireEvent.click(await screen.findByRole("button", { name: add }));
+  const dialog = await screen.findByRole("dialog", { name: add });
+  const d = within(dialog);
+  fireEvent.click(await d.findByRole("combobox", { name: names.scope }));
+  fireEvent.click(await screen.findByRole("option", { name: scope, hidden: true }));
+  fireEvent.change(d.getByLabelText(names.label), { target: { value: label } });
+  if (priority !== undefined) fireEvent.change(d.getByLabelText(names.priority), { target: { value: priority } });
+  if (secret !== undefined) fireEvent.change(d.getByLabelText(names.secret, KEY), { target: { value: secret } });
+  return d;
+}
+
+describe("Add credential", () => {
+  it("Add credential is hidden without admin.credentials.create", async () => {
+    await stubApi({ "/api/admin/credentials": [cred(1)] }, ["admin.credentials", "admin.credentials.edit"]);
+    renderAt("/admin/credentials", <Credentials />);
+    await screen.findByText("c1");
+    expect(screen.queryByRole("button", { name: "Add credential" })).toBeNull();
+  });
+
+  it("OAuth: the form POSTs scope, label, mode, priority and no secret, then shows the login URL in the same modal", async () => {
+    const api = await stubApi({
+      "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES,
+      "POST /api/admin/credentials": { login_id: 40 },
+      "/api/admin/credential-logins/40": login({ verify_url: "https://auth.openai.com/codex/device", user_code: "ABCD-EFGH", is_new: true }),
+    });
+    renderAt("/admin/credentials", <Credentials />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add credential" }));
+    const continueButton = await within(await screen.findByRole("dialog", { name: "Add credential" })).findByRole("button", { name: "Continue" });
+    expect(continueButton).toBeDisabled();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const d = await fillForm({ scope: "claude", label: "  main ", priority: "5" });
+    expect(d.queryByLabelText("API key", KEY)).toBeNull();
+    fireEvent.click(d.getByRole("button", { name: "Continue" }));
+    await vi.waitFor(() => expect(api.calls("POST", "/api/admin/credentials")).toHaveLength(1));
+    expect(api.calls("POST", "/api/admin/credentials")[0].body).toEqual({ scope: "claude", label: "main", mode: "interactive_oauth", priority: 5 });
+    const signIn = within(await screen.findByRole("dialog", { name: "Sign in — main" }));
+    expect(await signIn.findByRole("link", { name: "Open the login page" })).toHaveAttribute("href", "https://auth.openai.com/codex/device");
+    expect(signIn.getByText("ABCD-EFGH")).toBeInTheDocument();
+  });
+
+  it("API key: the form POSTs the trimmed secret, shows Saving…, then the wait text after 10 s (fake timers), and on done closes with the notification", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let status = "pending";
+      const api = await stubApi({
+        "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES,
+        "POST /api/admin/credentials": { login_id: 41 },
+        "/api/admin/credential-logins/41": () => login({ status, is_new: true, credential_id: status === "done" ? 5 : null }),
+      });
+      renderAt("/admin/credentials", <Credentials />);
+      const d = await fillForm({ scope: "openrouter", label: "or", secret: "  sk-or-1  " });
+      fireEvent.click(d.getByRole("button", { name: "Save" }));
+      await vi.waitFor(() => expect(api.calls("POST", "/api/admin/credentials")).toHaveLength(1));
+      expect(api.calls("POST", "/api/admin/credentials")[0].body).toEqual({ scope: "openrouter", label: "or", mode: "api_key", priority: 0, secret: "sk-or-1" });
+      expect(await d.findByText("Saving…")).toBeInTheDocument();
+      expect(d.queryByText("Waiting for the worker. This can take up to a minute.")).toBeNull();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await d.findByText("Waiting for the worker. This can take up to a minute.")).toBeInTheDocument();
+      status = "done";
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await screen.findByText("Credential or added.")).toBeInTheDocument();
+      await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await vi.waitFor(() => expect(api.calls("GET", "/api/admin/credentials").length).toBeGreaterThan(1));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("API key: the secret is not kept in the mutation cache after the save", async () => {
+    await stubApi({
+      "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES,
+      "POST /api/admin/credentials": { login_id: 44 },
+      "/api/admin/credential-logins/44": login({ status: "waiting", is_new: true }),
+    });
+    renderAt("/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "openrouter", label: "or", secret: "sk-or-keep" });
+    fireEvent.click(d.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(d.queryByLabelText("API key", KEY)).toBeNull());
+    expect(JSON.stringify(queryClient.getMutationCache().getAll().map((m) => m.state.variables))).not.toContain("sk-or-keep");
+  });
+
+  it("Type shows only the modes of the chosen scope", async () => {
+    await stubApi({ "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES });
+    renderAt("/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "codex", label: "x" });
+    expect(d.getAllByRole("radio")).toHaveLength(2);
+    expect(d.getByRole("radio", { name: "Sign in (OAuth)" })).toBeChecked();
+    expect(d.queryByLabelText("API key", KEY)).toBeNull();
+    fireEvent.click(d.getByRole("radio", { name: "API key" }));
+    expect(d.getByLabelText("API key", KEY)).toHaveAttribute("autocomplete", "off");
+    fireEvent.click(d.getByRole("combobox", { name: "Scope" }));
+    fireEvent.click(await screen.findByRole("option", { name: "claude", hidden: true }));
+    expect(d.queryByRole("radio")).toBeNull();
+    expect(d.getByText("Sign in (OAuth)")).toBeInTheDocument();
+    expect(d.queryByLabelText("API key", KEY)).toBeNull();
+  });
+
+  it.each([
+    ["en", { add: "Add credential", scope: "Scope", label: "Label", priority: "Priority", secret: "API key" }, "Continue", "Name taken by credential id: 3"],
+    ["pl", { add: "Dodaj poświadczenie", scope: "Zakres", label: "Etykieta", priority: "Priorytet", secret: "Klucz API" }, "Dalej", "Nazwa zajęta w poświadczeniu (credential id: 3)"],
+  ])("label taken: in %s the text with the holder id under Label", async (tag, names, submit, text) => {
+    await stubApi({
+      "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES,
+      "POST /api/admin/credentials": refused(409, { code: "CREDENTIAL_LABEL_TAKEN", params: { id: 3 }, credential_id: 3 }),
+    });
+    renderInLocale(tag, "/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "claude", label: "main", add: names.add, names });
+    fireEvent.click(d.getByRole("button", { name: submit }));
+    await vi.waitFor(() => expect(d.getByLabelText(names.label)).toHaveAccessibleDescription(text));
+    await vi.waitFor(() => expect(d.getByLabelText(names.label)).toHaveFocus());
+    expect(d.queryByText(/server words/)).toBeNull();
+  });
+
+  it("invalid_secret: back to step 1, key field empty, error shown", async () => {
+    await stubApi({
+      "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES,
+      "POST /api/admin/credentials": { login_id: 42 },
+      "/api/admin/credential-logins/42": login({ status: "failed", error_code: "invalid_secret", is_new: true }),
+    });
+    renderAt("/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "openrouter", label: "or", priority: "4", secret: "sk-bad" });
+    fireEvent.click(d.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(d.getByLabelText("API key", KEY)).toHaveAccessibleDescription("The API key was refused. Check it and paste it again."));
+    expect(d.getByLabelText("API key", KEY)).toHaveValue("");
+    expect(d.getByLabelText("API key", KEY)).toHaveFocus();
+    expect(d.getByLabelText("Label")).toHaveValue("or");
+    expect(d.getByLabelText("Priority")).toHaveValue("4");
+    expect(screen.getByRole("dialog", { name: "Add credential" })).toBeInTheDocument();
+  });
+
+  it("label_taken at save: Change name returns to the form with fields kept", async () => {
+    await stubApi({
+      "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES,
+      "POST /api/admin/credentials": { login_id: 43 },
+      "/api/admin/credential-logins/43": login({ status: "failed", error_code: "label_taken", credential_id: 4, is_new: true }),
+    });
+    renderAt("/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "claude", label: "main", priority: "5" });
+    fireEvent.click(d.getByRole("button", { name: "Continue" }));
+    expect(await d.findByText("Name taken by credential id: 4")).toBeInTheDocument();
+    fireEvent.click(d.getByRole("button", { name: "Change name" }));
+    const label = await d.findByLabelText("Label");
+    expect(label).toHaveValue("main");
+    expect(label).toHaveAccessibleDescription("Name taken by credential id: 4");
+    expect(d.getByLabelText("Priority")).toHaveValue("5");
+    expect(d.getByRole("combobox", { name: "Scope" })).toHaveValue("claude");
+  });
+
+  it("conflict: warning with Disable the new one, which POSTs /disable", async () => {
+    const api = await stubApi({
+      "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES,
+      "POST /api/admin/credentials": { login_id: 44 },
+      "/api/admin/credential-logins/44": login({ status: "done", credential_id: 6, conflict_label: "old", is_new: true }),
+      "POST /api/admin/credentials/6/disable": null,
+    });
+    renderAt("/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "claude", label: "main" });
+    fireEvent.click(d.getByRole("button", { name: "Continue" }));
+    expect(await d.findByText("This account already backs «old». Two credentials on one account race on the refresh token."))
+      .toBeInTheDocument();
+    expect(d.getByRole("button", { name: "Keep both" })).toBeInTheDocument();
+    fireEvent.click(d.getByRole("button", { name: "Disable the new one" }));
+    await vi.waitFor(() => expect(api.calls("POST", "/api/admin/credentials/6/disable")).toHaveLength(1));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("conflict without edit offers only Keep both, which closes with the notification", async () => {
+    await stubApi({
+      "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES,
+      "POST /api/admin/credentials": { login_id: 45 },
+      "/api/admin/credential-logins/45": login({ status: "done", credential_id: 6, conflict_label: "old", is_new: true }),
+    }, ["admin.credentials", "admin.credentials.create"]);
+    renderAt("/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "claude", label: "main" });
+    fireEvent.click(d.getByRole("button", { name: "Continue" }));
+    fireEvent.click(await d.findByRole("button", { name: "Keep both" }));
+    expect(screen.queryByRole("button", { name: "Disable the new one" })).toBeNull();
+    expect(await screen.findByText("Credential main added.")).toBeInTheDocument();
+  });
+
+  it("closing during a login cancels it, and the list is not read again", async () => {
+    const api = await stubApi({
+      "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES,
+      "POST /api/admin/credentials": { login_id: 46 },
+      "/api/admin/credential-logins/46": login({ verify_url: "https://auth.openai.com/x", user_code: "ABCD-EFGH", is_new: true }),
+      "POST /api/admin/credential-logins/46/cancel": null,
+    });
+    renderAt("/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "claude", label: "main" });
+    fireEvent.click(d.getByRole("button", { name: "Continue" }));
+    await d.findByText("ABCD-EFGH");
+    fireEvent.click(d.getByRole("button", { name: "Close" }));
+    await vi.waitFor(() => expect(api.calls("POST", "/api/admin/credential-logins/46/cancel")).toHaveLength(1));
+    expect(screen.queryByText("Credential main added.")).toBeNull();
+    expect(api.calls("GET", "/api/admin/credentials")).toHaveLength(1);
+  });
+
+  it("a register that answers after its modal closed is cancelled", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const api = await stubApi({
+      "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES,
+      "POST /api/admin/credentials": () => new Promise((resolve) => { answer = resolve; }),
+      "POST /api/admin/credential-logins/47/cancel": null,
+    });
+    renderAt("/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "claude", label: "main" });
+    fireEvent.click(d.getByRole("button", { name: "Continue" }));
+    await vi.waitFor(() => expect(api.calls("POST", "/api/admin/credentials")).toHaveLength(1));
+    fireEvent.click(d.getByRole("button", { name: "Close" }));
+    answer({ login_id: 47 });
+    await vi.waitFor(() => expect(api.calls("POST", "/api/admin/credential-logins/47/cancel")).toHaveLength(1));
+  });
+
+  it("a refusal on an API-key form keeps the key; a form-level refusal takes the focus and is announced", async () => {
+    await stubApi({
+      "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES,
+      "POST /api/admin/credentials": refused(409, { code: "LOGIN_ALREADY_RUNNING" }),
+    });
+    renderAt("/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "openrouter", label: "or", secret: "sk-or-1" });
+    fireEvent.click(d.getByRole("button", { name: "Save" }));
+    const alert = await d.findByRole("alert");
+    expect(alert).toHaveTextContent("A sign-in for this credential is already in progress.");
+    await vi.waitFor(() => expect(alert).toHaveFocus());
+    expect(d.getByLabelText("API key", KEY)).toHaveValue("sk-or-1");
+    expect(d.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  it("Type shows the default sign-in first, whatever the server's order", async () => {
+    await stubApi({ "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES });
+    renderAt("/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "codex", label: "x" });
+    expect(d.getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["interactive_oauth", "api_key"]);
+  });
+
+  it("an empty priority says why the form cannot be sent", async () => {
+    await stubApi({ "/api/admin/credentials": [cred(1)], "/api/admin/credential-scopes": SCOPES });
+    renderAt("/admin/credentials", <Credentials />);
+    const d = await fillForm({ scope: "claude", label: "main", priority: "" });
+    expect(d.getByLabelText("Priority")).toHaveAccessibleDescription(expect.stringContaining("The priority must be a whole number from 0 to 1000."));
+    expect(d.getByRole("button", { name: "Continue" })).toBeDisabled();
+  });
+
+  it("two quick Enters on a priority send one request", async () => {
+    const api = await stubApi({
+      "/api/admin/credentials": [cred(1, { priority: 3 })],
+      "POST /api/admin/credentials/1/priority": () => new Promise(() => undefined),
+    });
+    renderAt("/admin/credentials", <Credentials />);
+    fireEvent.click(await screen.findByRole("button", { name: "Change the priority of c1 (3)" }));
+    const field = await screen.findByLabelText("Priority");
+    fireEvent.change(field, { target: { value: "7" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await vi.waitFor(() => expect(api.calls("POST", "/api/admin/credentials/1/priority")).toHaveLength(1));
+    fireEvent.keyDown(field, { key: "Enter" });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(api.calls("POST", "/api/admin/credentials/1/priority")).toHaveLength(1);
   });
 });

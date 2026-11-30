@@ -6,6 +6,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from agento.framework.agent_manager.credential_store import (
+    PRIORITY_MAX,
+    PRIORITY_MIN,
     RefreshLease,
     clear_auto_credential_error,
     clear_credential_error,
@@ -13,6 +15,7 @@ from agento.framework.agent_manager.credential_store import (
     deregister_credential,
     earliest_lease_expiry_for_scope,
     earliest_throttle_reset_for_scope,
+    find_account_clash,
     get_credential,
     list_credentials,
     mark_credential_error,
@@ -23,8 +26,9 @@ from agento.framework.agent_manager.credential_store import (
     set_credential_priority,
     throttle_credential,
     update_refreshed_credentials,
+    validate_priority,
 )
-from agento.framework.agent_manager.errors import CredentialLeasedError
+from agento.framework.agent_manager.errors import CredentialLabelTakenError, CredentialLeasedError
 from agento.framework.agent_manager.models import CredentialRecord, CredentialStatus
 
 
@@ -800,3 +804,98 @@ class TestUpdateRefreshedCredentials:
         conn, _ = _mock_conn()
         update_refreshed_credentials(conn, 7, {"x": 1})
         conn.commit.assert_not_called()
+
+
+class TestValidatePriority:
+    @pytest.mark.parametrize("value", [0, 5, 1000])
+    def test_accepts_in_range_int(self, value):
+        assert validate_priority(value) == value
+
+    @pytest.mark.parametrize("value", [-1, 1001, True, "5", 1.5, None])
+    def test_rejects_the_rest(self, value):
+        with pytest.raises(ValueError, match="0"):
+            validate_priority(value)
+
+    def test_range_is_defined_once(self):
+        assert (PRIORITY_MIN, PRIORITY_MAX) == (0, 1000)
+
+    def test_set_priority_out_of_range_raises(self):
+        conn, cursor = _mock_conn()
+        with pytest.raises(ValueError):
+            set_credential_priority(conn, 1, 1001)
+        cursor.execute.assert_not_called()
+
+
+class TestCreateOnly:
+    def test_plain_insert_without_lock_read_or_upsert(self):
+        conn, cursor = _mock_conn(fetchone_return=_SAMPLE_ROW, lastrowid=1)
+        register_credential(conn, "claude", "x", _PLAINTEXT_CREDS, create_only=True, priority=7)
+        sqls = [c[0][0] for c in cursor.execute.call_args_list]
+        assert not any("FOR UPDATE" in q or "ON DUPLICATE" in q for q in sqls)
+        insert = next(c for c in cursor.execute.call_args_list if "INSERT INTO credential" in c[0][0])
+        assert insert[0][1][-2] == 7
+
+    def test_duplicate_key_raises_label_taken(self):
+        import pymysql
+        conn, cursor = _mock_conn()
+        cursor.execute.side_effect = pymysql.err.IntegrityError(1062, "Duplicate entry")
+        with pytest.raises(CredentialLabelTakenError) as exc:
+            register_credential(conn, "claude", "x", _PLAINTEXT_CREDS, create_only=True)
+        assert (exc.value.scope, exc.value.label) == ("claude", "x")
+
+    def test_other_integrity_error_is_not_masked(self):
+        import pymysql
+        conn, cursor = _mock_conn()
+        cursor.execute.side_effect = pymysql.err.IntegrityError(1452, "fk")
+        with pytest.raises(pymysql.err.IntegrityError):
+            register_credential(conn, "claude", "x", _PLAINTEXT_CREDS, create_only=True)
+
+    def test_upsert_priority_not_in_update_list(self):
+        conn, cursor = _mock_conn(fetchone_return=_SAMPLE_ROW)
+        register_credential(conn, "claude", "x", _PLAINTEXT_CREDS, priority=9)
+        sql = next(c[0][0] for c in cursor.execute.call_args_list if "INSERT INTO credential" in c[0][0])
+        assert "priority" not in sql.split("ON DUPLICATE KEY UPDATE")[1]
+
+    def test_dispatch_rolls_back_and_reraises(self):
+        from unittest.mock import patch
+
+        from agento.framework.agent_manager.credential_store import register_credential_and_dispatch
+        conn = MagicMock()
+        with patch("agento.framework.agent_manager.credential_store.register_credential",
+                   side_effect=CredentialLabelTakenError("claude", "x")) as reg, \
+             pytest.raises(CredentialLabelTakenError):
+            register_credential_and_dispatch(
+                conn, "claude", "x", _PLAINTEXT_CREDS, priority=4, create_only=True)
+        conn.rollback.assert_called_once()
+        conn.commit.assert_not_called()
+        assert reg.call_args.kwargs["priority"] == 4 and reg.call_args.kwargs["create_only"] is True
+
+
+class TestFindAccountClash:
+    def _rec(self, id_, label, email):
+        now = datetime(2026, 1, 1)
+        return CredentialRecord(
+            id=id_, scope="claude", type="oauth", label=label,
+            credentials={"raw_auth": {"claude_json": {"oauthAccount": {"emailAddress": email}}}},
+            token_limit=0, enabled=True, status=CredentialStatus.OK, priority=0,
+            error_msg=None, expires_at=None, used_at=None, created_at=now, updated_at=now,
+        )
+
+    def _find(self, rows, label="new", email="a@x.io"):
+        from unittest.mock import patch
+        incoming = {"raw_auth": {"claude_json": {"oauthAccount": {"emailAddress": email}}}}
+        with patch("agento.framework.agent_manager.credential_store.list_credentials", return_value=rows):
+            return find_account_clash(MagicMock(), "claude", label, incoming)
+
+    def test_lowest_id_clash_wins_and_other_account_ignored(self):
+        rows = [self._rec(5, "b", "a@x.io"), self._rec(2, "c", "a@x.io"), self._rec(1, "d", "z@x.io")]
+        assert self._find(rows).id == 2
+
+    def test_same_label_is_ignored(self):
+        assert self._find([self._rec(1, "new", "a@x.io")]) is None
+
+    def test_no_account_means_no_clash(self):
+        from unittest.mock import patch
+        with patch("agento.framework.agent_manager.credential_store.list_credentials") as lc:
+            assert find_account_clash(MagicMock(), "claude", "n", {"api_key": "k"}) is None
+        lc.assert_not_called()

@@ -4,6 +4,29 @@ Architectural and technical decisions — *why*, not *what*. For implementation 
 
 ---
 
+## 2026-11-30 — Panel credential registration (D-CRED-REGISTER-1, AG-90)
+
+Owner (Marcin Klauza, 2026-11-30): add a credential from the panel (OAuth and API key; JWT stays
+in the CLI), new leaf `admin.credentials.create`, a taken label is refused, priority range 0–1000.
+
+- **The API key goes through the cron worker.** `web` loads no harness module, so it cannot call
+  `register_from_secret`. `web` only encrypts the key into `code_box` (as it does for an OAuth
+  code); the worker decrypts it once, calls the module, and saves through the same store function
+  as `credential:register`. No answer carries the key.
+- **A new-credential login has `credential_id NULL`.** The row carries `scope`, `label`, `mode`
+  and `priority`; the worker makes the `credential` row after the login succeeds, so a failed or
+  cancelled login leaves no credential. The lock anchor of such a login is its own row (a re-login
+  locks its credential row first). `mark_stale` runs in two transactions, so no transaction holds a
+  credential lock and then writes a new-credential login row. The order stays one row-lock order.
+- **There is a CHECK.** Spike A1 on MySQL 8.0.45: a CHECK is accepted on a column that is in an FK
+  with `ON DELETE CASCADE`. `chk_credential_login_target` allows only `credential_id` (re-login),
+  or `scope` and `label` together (new credential). The column `conflict_credential_id` has no FK,
+  because an FK write would lock a second credential row.
+- **One priority range, 0–1000,** in the store function, for the CLI and the panel. The prod
+  check of existing priorities was not done (owner approved without it).
+
+---
+
 ## 2026-11-24 — Tool labels and catalog (D-TOOL-LABELS-1)
 
 PRD `docs/plans/Agento_PRD_Etykiety_tooli.md` (owner, 2026-11-23: one shared catalog, admin

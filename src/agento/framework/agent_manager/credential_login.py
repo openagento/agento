@@ -1,4 +1,9 @@
-"""Panel re-login: the ``credential_login`` request row, shared by ``web`` and the cron worker.
+"""Panel login: the ``credential_login`` request row, shared by ``web`` and the cron worker.
+
+A row is a re-login of one credential (``credential_id``), or the login of a new credential
+(``scope`` + ``label``; the worker inserts the credential after the login). A new credential
+comes from an interactive OAuth login, or from an API key that ``web`` encrypts into
+``code_box`` and the worker gives to the module's ``register_from_secret``.
 
 ``web`` inserts a ``pending`` row, shows the login URL, and encrypts a pasted code with
 ``AGENTO_ENCRYPTION_KEY`` (web and cron are one backend, DECISIONS.md D-BACKEND-1). The
@@ -27,10 +32,11 @@ from .. import crypto
 from ..runner import client
 from ..workspace_paths import BASE_WORKSPACE_DIR
 from .auth import credentials_from_auth
-from .credential_store import register_credential_and_dispatch
-from .errors import CredentialLeasedError
+from .credential_store import find_account_clash, register_credential_and_dispatch, validate_priority
+from .errors import CredentialLabelTakenError, CredentialLeasedError
 
 ACTIVE = ("pending", "starting", "waiting", "verifying")
+REGISTRATION_MODES = ("interactive_oauth", "api_key")  # the `credential_login.mode` ENUM
 _ACTIVE_SQL = "('pending','starting','waiting','verifying')"
 # A worker heartbeats every HEARTBEAT_S; a row silent for longer than STALE_S lost its worker.
 HEARTBEAT_S = 1.0
@@ -43,11 +49,14 @@ TMP_ROOT = Path(BASE_WORKSPACE_DIR) / ".tmp" / "agento-web-login"
 
 # --- shared by web and the worker -------------------------------------------------------
 #
-# One lock order on every path: the credential row, then the login row. A write of a login
-# row's ``status`` also takes a shared lock on its credential row (``status`` is in the
-# foreign-key index), so a path that wrote the login row first and a path that locked the
-# credential first (``_save``, ``request_login``) would deadlock. Every transaction that
-# writes or locks a ``credential_login`` row therefore locks its credential row first.
+# One lock order on every path. A write of a re-login row's ``status`` also takes a shared
+# lock on its credential row (``status`` is in the foreign-key index), so a path that wrote
+# the login row first and a path that locked the credential first (``_save``,
+# ``request_login``) would deadlock: a re-login's first lock is its credential row, then the
+# login row. A new-credential login has no credential row: its first lock is its own login
+# row, and its save then inserts the credential (a plain INSERT locks no existing credential
+# row). No transaction holds a credential lock and then writes a new-credential login row:
+# ``mark_stale`` fails those rows in its own transaction.
 
 
 def _lock_credential(cur, credential_id: int) -> bool:
@@ -57,32 +66,52 @@ def _lock_credential(cur, credential_id: int) -> bool:
 
 
 def _lock_for_login(cur, login_id: int) -> bool:
-    """``_lock_credential`` for a login known by id. False: no such login.
+    """The first lock of a login known by id: its credential row, or, for a new credential,
+    the login row itself. False: no such login.
 
     The plain read of ``credential_id`` is safe: it never changes. It also fixes the
     transaction's snapshot, so a later read of the login row must be a locking one."""
     cur.execute("SELECT credential_id FROM credential_login WHERE id = %s", (login_id,))
     row = cur.fetchone()
-    return row is not None and _lock_credential(cur, row["credential_id"])
+    if row is None:
+        return False
+    if row["credential_id"] is None:
+        cur.execute("SELECT id FROM credential_login WHERE id = %s FOR UPDATE", (login_id,))
+        return cur.fetchone() is not None
+    return _lock_credential(cur, row["credential_id"])
 
 
 def mark_stale(conn: pymysql.Connection, credential_id: int | None = None) -> None:
     """Fail active rows past ``expires_at`` (``expired``) and running rows whose worker
     stopped its heartbeat (``abandoned``). Conditional on the active status; the caller
-    commits. With ``credential_id`` the caller holds that credential's lock; without it,
-    the credentials of all active logins are locked first (in id order), and only their
-    rows are written."""
+    commits. With ``credential_id`` the caller holds that credential's lock. Without it, one
+    transaction locks the credentials of all active re-logins (in id order), writes only
+    their rows and commits; then the new-credential rows are written with no credential
+    lock (the caller commits that part)."""
+    if credential_id is not None:
+        _fail_stale(conn, " AND credential_id = %s", (credential_id,))
+        return
     with conn.cursor() as cur:
-        if credential_id is None:
-            cur.execute(f"SELECT DISTINCT credential_id FROM credential_login WHERE status IN {_ACTIVE_SQL}")
-            ids = sorted(r["credential_id"] for r in cur.fetchall())
-            if not ids:
-                return
+        cur.execute(f"SELECT DISTINCT credential_id FROM credential_login WHERE status IN {_ACTIVE_SQL} "
+                    "AND credential_id IS NOT NULL")
+        ids = sorted(r["credential_id"] for r in cur.fetchall())
+        if ids:
             marks = ",".join(["%s"] * len(ids))
             cur.execute(f"SELECT id FROM credential WHERE id IN ({marks}) ORDER BY id FOR UPDATE", ids)
-            only, args = f" AND credential_id IN ({marks})", tuple(ids)
-        else:
-            only, args = " AND credential_id = %s", (credential_id,)
+            _fail_stale(conn, f" AND credential_id IN ({marks})", tuple(ids))
+    conn.commit()
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT id FROM credential_login WHERE credential_id IS NULL AND status IN {_ACTIVE_SQL} "
+                    "ORDER BY id")
+        new_ids = tuple(r["id"] for r in cur.fetchall())
+    if new_ids:
+        # By primary key only: a scan of the NULL range on the FK index would also lock the
+        # gap after it, where a re-login row of a low credential id can move.
+        _fail_stale(conn, f" AND id IN ({','.join(['%s'] * len(new_ids))})", new_ids)
+
+
+def _fail_stale(conn: pymysql.Connection, only: str, args: tuple) -> None:
+    with conn.cursor() as cur:
         cur.execute(
             "UPDATE credential_login SET status = 'failed', error_code = 'expired', code_box = NULL, "
             f"code_key = NULL WHERE status IN {_ACTIVE_SQL} AND expires_at <= UTC_TIMESTAMP(){only}",
@@ -134,12 +163,58 @@ def request_login(
         conn.commit()
 
 
+def request_registration(
+    conn: pymysql.Connection, *, scope: str, label: str, mode: str, priority: int, secret: str | None,
+    user_id: int | None, modes: dict[str, set[str]],
+) -> int | str | tuple[str, int]:
+    """Insert a ``pending`` login that makes a new credential: its id, or why not
+    (``unsupported``, ``("label_taken", holder id)``, ``active``). Raises ``ValueError`` for a
+    priority out of range.
+
+    Plain reads, no lock: a locking read of a missing ``(scope, label)`` takes a gap lock, and
+    two such requests deadlock on their INSERTs. Two requests can therefore both pass; the
+    unique key decides at the save (``label_taken``)."""
+    validate_priority(priority)
+    if mode not in REGISTRATION_MODES or mode not in modes.get(scope, ()):
+        return "unsupported"
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM credential WHERE scope = %s AND label = %s", (scope, label))
+            holder = cur.fetchone()
+            if holder:
+                return ("label_taken", int(holder["id"]))
+            cur.execute(
+                f"SELECT 1 FROM credential_login WHERE scope = %s AND label = %s AND status IN {_ACTIVE_SQL} LIMIT 1",
+                (scope, label),
+            )
+            if cur.fetchone():
+                return "active"
+            box = crypto.encrypt(secret) if mode == "api_key" else None
+            cur.execute(
+                "INSERT INTO credential_login (mode, scope, label, priority, status, code_box, created_by, "
+                "expires_at) VALUES (%s, %s, %s, %s, 'pending', %s, %s, UTC_TIMESTAMP() + INTERVAL 15 MINUTE)",
+                (mode, scope, label, priority, box, user_id),
+            )
+            return int(cur.lastrowid)
+    finally:
+        conn.commit()
+
+
 def get_login(conn: pymysql.Connection, login_id: int) -> dict | None:
-    """The fields the panel shows. Never ``code_key`` or ``code_box``."""
+    """The fields the panel shows. Never ``code_key`` or ``code_box``.
+
+    ``credential_id`` of a new-credential login is the credential with its ``(scope,
+    label)``, once the login is ``done`` or ended ``label_taken``."""
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT status, verify_url, user_code, needs_code, error_code, expires_at "
-            "FROM credential_login WHERE id = %s",
+            "SELECT l.status, l.verify_url, l.user_code, l.needs_code, l.error_code, l.expires_at, l.created_by, "
+            "l.credential_id IS NULL AS is_new, "
+            "COALESCE(l.credential_id, IF(l.status = 'done' OR l.error_code = 'label_taken', c.id, NULL)) "
+            "AS credential_id, k.label AS conflict_label "
+            "FROM credential_login l "
+            "LEFT JOIN credential c ON l.credential_id IS NULL AND c.scope = l.scope AND c.label = l.label "
+            "LEFT JOIN credential k ON k.id = l.conflict_credential_id "
+            "WHERE l.id = %s",
             (login_id,),
         )
         row = cur.fetchone()
@@ -249,15 +324,19 @@ def run_login(conn: pymysql.Connection, login_id: int, logger: logging.Logger, t
 
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT l.credential_id, c.scope FROM credential_login l "
-            "JOIN credential c ON c.id = l.credential_id WHERE l.id = %s",
+            "SELECT l.credential_id, l.mode, COALESCE(l.scope, c.scope) AS scope FROM credential_login l "
+            "LEFT JOIN credential c ON c.id = l.credential_id WHERE l.id = %s",
             (login_id,),
         )
         row = cur.fetchone()
     conn.commit()
+    authenticator = get_authenticator(row["scope"]) if row and row["scope"] else None
+    if row and row["mode"] == "api_key":
+        _register_api_key(conn, login_id, authenticator, logger)
+        return
     # `start_web_login` is an optional member of CredentialAuthenticator (protocols.py):
-    # an authenticator without it cannot re-login from the panel.
-    start = getattr(get_authenticator(row["scope"]), "start_web_login", None) if row else None
+    # an authenticator without it cannot log in from the panel.
+    start = getattr(authenticator, "start_web_login", None)
     if start is None:
         _finish(conn, login_id, "unsupported", logger)
         return
@@ -290,6 +369,25 @@ def run_login(conn: pymysql.Connection, login_id: int, logger: logging.Logger, t
         shutil.rmtree(home, ignore_errors=True)
 
 
+def _register_api_key(conn, login_id: int, authenticator, logger: logging.Logger) -> None:
+    from ..harness import CredentialRegistrationMode
+
+    if authenticator is None:
+        _finish(conn, login_id, "unsupported", logger)
+        return
+    secret = _take_code(conn, login_id, logger, expected="starting")
+    if secret is None:
+        return
+    try:
+        credentials, type_ = authenticator.register_from_secret(CredentialRegistrationMode.API_KEY, secret)
+    except Exception as exc:
+        # The message can quote the key (SEC-6): log only the class.
+        logger.warning("credential login %s: the key was refused (%s)", login_id, type(exc).__name__)
+        _finish(conn, login_id, "invalid_secret", logger)
+        return
+    _save_new(conn, login_id, credentials, type_, needs_code=True, logger=logger)
+
+
 def _heartbeat(conn, login_id: int) -> dict | None:
     """Beat, and read the row back: ``None`` when it is gone."""
     with conn.cursor() as cur:
@@ -311,7 +409,8 @@ def _heartbeat(conn, login_id: int) -> dict | None:
     return state
 
 
-def _watch(conn, login_id: int, credential_id: int, login, needs_code: bool, logger: logging.Logger) -> None:
+def _watch(conn, login_id: int, credential_id: int | None, login, needs_code: bool,
+           logger: logging.Logger) -> None:
     while True:
         time.sleep(HEARTBEAT_S)
         state = _heartbeat(conn, login_id)
@@ -331,19 +430,23 @@ def _watch(conn, login_id: int, credential_id: int, login, needs_code: bool, log
             logger.warning("credential login %s: the CLI login failed (%s)", login_id, type(exc).__name__)
             _finish(conn, login_id, "cli_failed", logger)
             return
-        if result is not None:
+        if result is None:
+            continue
+        if credential_id is None:
+            _save_new(conn, login_id, credentials_from_auth(result), "oauth", needs_code=needs_code, logger=logger)
+        else:
             _save(conn, login_id, credential_id, result, needs_code=needs_code, logger=logger)
-            return
+        return
 
 
-def _take_code(conn, login_id: int, logger: logging.Logger) -> str | None:
-    """Consume the encrypted code once: clear it and move to ``verifying`` in one transaction.
-    ``None``: the row moved on, or the box does not decrypt."""
+def _take_code(conn, login_id: int, logger: logging.Logger, expected: str = "waiting") -> str | None:
+    """Consume the encrypted code (or API key) once: clear it and move from ``expected`` to
+    ``verifying`` in one transaction. ``None``: the row moved on, or the box does not decrypt."""
     with conn.cursor() as cur:
         _lock_for_login(cur, login_id)
         cur.execute(
-            "SELECT code_box FROM credential_login WHERE id = %s AND status = 'waiting' FOR UPDATE",
-            (login_id,),
+            "SELECT code_box FROM credential_login WHERE id = %s AND status = %s FOR UPDATE",
+            (login_id, expected),
         )
         row = cur.fetchone()
         if row is None or row["code_box"] is None:
@@ -351,8 +454,8 @@ def _take_code(conn, login_id: int, logger: logging.Logger) -> str | None:
             return None
         cur.execute(
             "UPDATE credential_login SET code_box = NULL, code_key = NULL, status = 'verifying' "
-            "WHERE id = %s AND status = 'waiting'",
-            (login_id,),
+            "WHERE id = %s AND status = %s",
+            (login_id, expected),
         )
     conn.commit()
     try:
@@ -408,6 +511,52 @@ def _save(conn, login_id: int, credential_id: int, result, *, needs_code: bool, 
         _finish(conn, login_id, "busy", logger)
         return
     logger.info("credential login %s: credential id=%s saved", login_id, credential_id)
+
+
+def _save_new(conn, login_id: int, credentials: dict, type_: str, *, needs_code: bool,
+              logger: logging.Logger) -> None:
+    """Insert the new credential of a login, with the fences of ``_save``. The login row is
+    the first lock (top of the file). A label taken since the request ends ``label_taken``."""
+    if not needs_code and not _fenced(conn, login_id, ("waiting",), "status = 'verifying'"):
+        return
+    with conn.cursor() as cur:
+        _lock_for_login(cur, login_id)
+        cur.execute(
+            "SELECT status, scope, label, priority, expires_at <= UTC_TIMESTAMP() AS expired "
+            "FROM credential_login WHERE id = %s FOR UPDATE",
+            (login_id,),
+        )
+        login_row = cur.fetchone()
+        if login_row is None or login_row["status"] != "verifying":
+            conn.rollback()
+            if login_row is not None and login_row["status"] == "waiting":
+                _finish(conn, login_id, "cli_failed", logger)  # the CLI ended before a code came
+            return  # else a cancel or a sweep won
+        if login_row["expired"]:
+            conn.rollback()
+            _finish(conn, login_id, "expired", logger)
+            return
+        scope, label = login_row["scope"], login_row["label"]
+        try:
+            clash = find_account_clash(conn, scope, label, credentials)
+        except Exception as exc:
+            # The clash is a warning only, so a row that does not decrypt does not stop the save.
+            logger.warning("credential login %s: the account check failed (%s)", login_id, type(exc).__name__)
+            clash = None
+        cur.execute(
+            "UPDATE credential_login SET status = 'done', error_code = NULL, code_box = NULL, "
+            "code_key = NULL, conflict_credential_id = %s WHERE id = %s AND status = 'verifying'",
+            (clash.id if clash else None, login_id),
+        )
+    try:
+        credential = register_credential_and_dispatch(
+            conn, scope=scope, label=label, credentials=credentials, type=type_, logger=logger,
+            priority=login_row["priority"], create_only=True,
+        )
+    except CredentialLabelTakenError:
+        _finish(conn, login_id, "label_taken", logger)
+        return
+    logger.info("credential login %s: new credential id=%s saved", login_id, credential.id)
 
 
 def _fenced(conn, login_id: int, expected: tuple[str, ...], set_sql: str, args: tuple = ()) -> bool:

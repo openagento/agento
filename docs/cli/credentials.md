@@ -178,6 +178,8 @@ Lower priority wins. Tokens with the same priority are ranked by LRU.
 agento credential:set-priority <credential_id> <priority>
 ```
 
+Priority is an integer from 0 to 1000. Other values are refused.
+
 Example — pin token 3 as preferred (priority 0) and demote token 5 (priority 10):
 
 ```bash
@@ -253,13 +255,13 @@ The stored shape is `{"windows": [{"label", "used_pct", "resets_at"}], "balance_
 These endpoints are not public API: if a vendor changes one, the credential shows "Check failed"
 until the harness module is fixed.
 
-## Re-login From the Panel
+## Sign-in and Registration From the Panel
 
 ```bash
 agento credential:web-login    # shortcut: cr:wl
 ```
 
-The worker for a re-login that an admin starts in the panel. Cron runs it every minute; it
+The worker for a sign-in that an admin starts in the panel: a re-login of a credential, or the registration of a new one (a scope, a label and a priority; Add credential). Cron runs it every minute; it
 claims new logins for up to 55 s. A login it has claimed runs to its end, even past
 55 s, but after 55 s it claims no other login and exits. It first sweeps: a login past `expires_at` fails with
 `expired`, a running login whose heartbeat is older than 30 s fails with `abandoned`,
@@ -278,8 +280,15 @@ On success the worker saves the new payload through the same function as
 `credential:register` (`register_credential_and_dispatch`), so `credential_register_after` is
 dispatched. A login fails with `cli_failed`, `bad_url`, `busy` (a refresh lease is live),
 `disabled`, `unsupported`, `expired` or `abandoned`; a cancel in the panel wins over a save
-that has not committed. API-key credentials are not re-logged from the panel: use
-`credential:register --with-api-key`.
+that has not committed.
+
+A new credential is made only after the login succeeds. A label that exists is refused with
+`CREDENTIAL_LABEL_TAKEN` (no upsert); if another request takes it before the save, the login
+fails with `label_taken`. An **API key** is pasted in the panel: `web` encrypts it into
+`code_box` and the worker passes it to the module's `register_from_secret`; a key the module
+refuses fails with `invalid_secret`. The panel waits up to about 60 s for the worker. The panel
+cannot register a `codex_access_token` (JWT) and cannot replace the key of an existing credential: use
+`credential:register --with-api-key` or `--with-access-token`.
 
 ## Deregister
 

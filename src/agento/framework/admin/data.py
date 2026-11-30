@@ -319,6 +319,7 @@ def get_credentials_with_usage(conn, *, window_hours: int = 24) -> list[dict]:
                 "call_count": usage.call_count,
                 "pct_free": round(pct_free, 1),
                 "type": t.type,
+                "priority": t.priority,
                 "limits": t.limits,
                 "limits_at": t.limits_at,
             })
@@ -762,6 +763,15 @@ def do_reset_credential_error(conn, credential_id: int) -> bool:
 
     _ensure_conn(conn)
     result = clear_credential_error(conn, credential_id)
+    conn.commit()
+    return result
+
+
+def do_set_credential_priority(conn, credential_id: int, priority: int) -> bool:
+    from ..agent_manager.credential_store import set_credential_priority
+
+    _ensure_conn(conn)
+    result = set_credential_priority(conn, credential_id, priority)
     conn.commit()
     return result
 
