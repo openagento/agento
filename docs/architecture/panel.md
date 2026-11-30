@@ -153,7 +153,7 @@ Access comes from `role_grant` rows:
 - `grant_kind = 'operation'` with **no scope**: an admin panel leaf, from an `acl.json` `screens`
   list — one per admin screen (`admin.dashboard`, `admin.jobs`, `admin.agents`, `admin.credentials`,
   `admin.tools`, `admin.skills`, `admin.config`, `admin.users`, `admin.roles`; the modules add
-  `versioned_artifacts`) and one per action (`admin.credentials.edit`,
+  `versioned_artifacts`) and one per action (`admin.credentials.edit`, `admin.credentials.create`,
   `admin.config.edit` — also the Tools and Skills switches, `admin.tools.classify` — tool labels
   and review status, which also need the `admin` role, `admin.users.create|edit`,
   `admin.roles.create|edit|delete`, `versioned_artifacts.publish|delete`). Miniapps have no leaf:
@@ -336,13 +336,16 @@ the CSRF controls above. A scope is `?scope=default|workspace|agent_view&scope_i
 | GET | `/api/admin/jobs?page=<n>[&page_size=25\|50\|100][&q=][&sort=][&dir=asc\|desc][&status=]` | `admin.jobs` | one page of jobs, `{rows, total, page, page_size}` ([server grids](../development/frontend.md#server-grids)). `q` matches as a literal, accent- and case-insensitive substring of the text `id type status view reference` (one space between parts, an empty part for no view). `sort` is `id` (default, newest first), `type`, `status`, `view`, `ref`, `created`, `started`, `finished`, `duration`, `input_tokens`, `output_tokens`, `source`, `agent_type` or `error_class`. A bad value is 400; a page past the end is `rows: []` with the real `total`. Without `page`, the newest 50 jobs as an array (deprecated, see ROADMAP.md); status `TODO`, `RUNNING`, `SUCCESS`, `FAILED` or `DEAD` |
 | GET | `/api/admin/jobs/<id>` | `admin.jobs` | the job, with prompt, output, summary and error cut to 500 chars |
 | GET | `/api/admin/agents` | `admin.agents` | agent_views with workspace, ingress count and last build status |
+| GET | `/api/admin/credential-scopes` | `admin.credentials.create` | the scopes the panel can register, each with its modes (`interactive_oauth`, `api_key`) from `di.json`; no harness import |
+| POST | `/api/admin/credentials` | `admin.credentials.create` | `{scope, label, mode, priority, secret?}` (`secret` only for `api_key`; `priority` is an integer 0–1000); 201 `{login_id}` of a `credential_login` row; 400 `INVALID_REQUEST`, `CREDENTIAL_PRIORITY_INVALID` or `REGISTRATION_UNSUPPORTED`; 409 `CREDENTIAL_LABEL_TAKEN` (body `credential_id`, `params.id`) or `LOGIN_ALREADY_RUNNING` |
 | GET | `/api/admin/credentials` | `admin.credentials` | credentials with 24 h usage, `type`, `limits` and `limits_at`; `status` and `error_source`, never the error message or the token |
 | POST | `/api/admin/credentials/<id>/clear-error` | `admin.credentials.edit` | 204 |
+| POST | `/api/admin/credentials/<id>/priority` | `admin.credentials.edit` | `{priority}`, an integer 0–1000; 204; 404 no credential; 400 `CREDENTIAL_PRIORITY_INVALID` |
 | POST | `/api/admin/credentials/<id>/disable` | `admin.credentials.edit` | 204 (the same as `credential:deregister`) |
 | POST | `/api/admin/credentials/<id>/login` | `admin.credentials.edit` | 201 `{id}`; 404 no credential; 400 the scope declares no `interactive_oauth` mode (a harness without `start_web_login` gets 201, then `failed: unsupported`); 409 disabled, not `oauth`, or a login already active |
-| GET | `/api/admin/credential-logins/<id>` | `admin.credentials.edit` | `{status, verify_url, user_code, needs_code, error_code, expires_at}`; 404 no login |
-| POST | `/api/admin/credential-logins/<id>/code` | `admin.credentials.edit` | `{code}`, 1–300 printable ASCII characters, no space; 204; 400 a bad code; 409 not `waiting`, no code expected, or a code already sent |
-| POST | `/api/admin/credential-logins/<id>/cancel` | `admin.credentials.edit` | 204; 404 no active login |
+| GET | `/api/admin/credential-logins/<id>` | `admin.credentials.edit` or `create` | `{status, verify_url, user_code, needs_code, error_code, expires_at, credential_id, conflict_label, is_new}`; 404 no login, or another user's login without `edit` |
+| POST | `/api/admin/credential-logins/<id>/code` | `admin.credentials.edit` or `create` | `{code}`, 1–300 printable ASCII characters, no space; 204; 400 a bad code; 409 not `waiting`, no code expected, or a code already sent |
+| POST | `/api/admin/credential-logins/<id>/cancel` | `admin.credentials.edit` or `create` | 204; 404 no active login |
 | GET | `/api/admin/tools` | `admin.tools` | tools per toolset with `enabled`, `explicit_here`, `blocked_by`, `requires` (the manifest master or `null`); for the `admin` role only, also `catalog`: `{id, source, labels, reviewed, revision}` or `null` before the first catalog sync |
 | PATCH | `/api/admin/tools/<id>/classification` | `admin.tools.classify` + `admin` role | `{revision, labels: [key], new_label?, review?: "reviewed"\|"to_review"\|null}` → the `catalog` object; 409 when `revision` is not the row's; 400 an unknown label key |
 | GET | `/api/admin/tool-labels` | `admin.tools` + `admin` role | `[{id, key, name, protected, usage}]`; `usage` counts the present tools that carry the label |
@@ -432,14 +435,22 @@ calls no decryptor: credentials are listed without their payload. A tester's `er
 credential's error text do not reach the browser, because both can name an internal host or quote
 CLI output. See DECISIONS.md 2026-10-02 (D-PANEL-ADMIN-1, D-PANEL-ADMIN-2).
 
-**Re-login.** `POST …/login` only writes a `pending` `credential_login` row (15 minutes to
-live). The `credential:web-login` worker in cron claims it, runs the vendor CLI in a PTY and moves
-it through `starting` → `waiting` → `verifying` → `done`, or to `failed` with an `error_code`
-(`cli_failed`, `bad_url`, `busy`, `disabled`, `unsupported`, `expired`, `abandoned`) or
-`cancelled`. The panel polls the GET. When `needs_code` is true (Claude), `web` encrypts the pasted
+**Sign-in and registration.** `POST …/login` (re-login) and `POST /api/admin/credentials` (new
+credential) only write a `pending` `credential_login` row (15 minutes to live). A re-login has
+`credential_id`; a new-credential row has `credential_id NULL` with `scope`, `label`, `mode` and
+`priority` (a CHECK keeps the two forms apart). The `credential:web-login` worker in cron claims
+it. For `interactive_oauth` it runs the vendor CLI in a PTY and moves the row through `starting`
+→ `waiting` → `verifying` → `done`; for a new credential it makes the `credential` row only after
+the login succeeds. For `api_key`, `web` encrypts the key into `code_box` and the worker calls the
+module's `register_from_secret`, because `web` loads no harness module. A row can end as `failed`
+with an `error_code` (`cli_failed`, `bad_url`, `busy`, `disabled`, `unsupported`, `expired`,
+`abandoned`, `label_taken`, `invalid_secret`) or `cancelled`. `label_taken` means another
+credential took the name between the request and the save. The panel reads the status of a
+new-credential login with `create` alone, but only for the user who made it; any other login
+needs `edit`. The panel polls the GET. When `needs_code` is true (Claude), `web` encrypts the pasted
 code with `AGENTO_ENCRYPTION_KEY` and stores only the encrypted bytes; no answer ever carries
 `code_box`. See
-[credentials.md](../cli/credentials.md#re-login-from-the-panel) and DECISIONS.md 2026-10-09
+[credentials.md](../cli/credentials.md#sign-in-and-registration-from-the-panel) and DECISIONS.md 2026-10-09
 (D-BACKEND-1).
 
 **Limits.** `limits` is what `credential:limits` last stored: `{windows: [{label, used_pct,
@@ -713,6 +724,9 @@ shows (`AUTH_INVALID_CREDENTIALS`, `AUTH_THROTTLED`) have their texts under `pan
 | `CONFIG_USE_CLI` | 400 |  | config |
 | `CONFIG_NO_TESTER` | 400 |  | config test |
 | `LOGIN_UNSUPPORTED` | 400 |  | credential sign-in |
+| `REGISTRATION_UNSUPPORTED` | 400 |  | credential registration |
+| `CREDENTIAL_PRIORITY_INVALID` | 400 |  | credential registration, priority |
+| `CREDENTIAL_LABEL_TAKEN` | 409 | `id` | credential registration |
 | `CREDENTIAL_DISABLED` | 409 |  | credential sign-in |
 | `LOGIN_NOT_OAUTH` | 409 |  | credential sign-in |
 | `LOGIN_ALREADY_RUNNING` | 409 |  | credential sign-in |

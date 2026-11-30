@@ -14,9 +14,9 @@ import { changeCount } from "../roleTree";
 import { initialChecked, lockedLeaves, toTreeData, toWrites, type EnablementInfo, type Groups } from "../enablementTree";
 import { trifecta } from "../trifecta";
 import { useConfigWrite, useScope } from "./shared";
+import { TIGHT } from "../layout";
 import { useToolLabels } from "./ToolLabels";
 import { TrifectaAlert } from "./TrifectaAlert";
-import { TIGHT } from "../layout";
 
 /** `names`: label key → name, for the admin role only; without it no label shows. */
 function info(t: Translate, node: TreeNodeData, names: Map<string, string> | null): ReactNode {
@@ -27,7 +27,7 @@ function info(t: Translate, node: TreeNodeData, names: Map<string, string> | nul
   if (!names || !labels?.length) return state;
   // One wrapping group: when it does not fit beside the name, the tree row puts it on its own line.
   return (
-    <Group gap={TIGHT} wrap="wrap" flex="1 1 auto">
+    <Group gap={TIGHT} style={{ rowGap: "var(--mantine-spacing-xs)" }} wrap="wrap" flex="1 1 auto">
       {state}
       {labels.map((k) => <LabelBadge key={k} labelKey={k} name={names.get(k) ?? k} />)}
     </Group>

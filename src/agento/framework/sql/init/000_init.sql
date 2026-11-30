@@ -479,9 +479,16 @@ CREATE TABLE IF NOT EXISTS job_defer_stretch (
 -- claims it and drives the vendor CLI. The pasted code is never stored in plain text:
 -- `code_box` is the code encrypted with AGENTO_ENCRYPTION_KEY (crypto.py). It is cleared on
 -- every terminal write. `code_key` is unused since D-BACKEND-1 (it held an RSA public key).
+-- 062: a row targets `credential_id` (a re-login) or `scope` + `label` (a new credential, made
+-- by the worker after the login). `conflict_credential_id` has no FK: an FK write would lock a
+-- second credential row.
 CREATE TABLE IF NOT EXISTS credential_login (
     id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    credential_id BIGINT UNSIGNED NOT NULL,
+    credential_id BIGINT UNSIGNED NULL,
+    mode          ENUM('interactive_oauth','api_key') NOT NULL DEFAULT 'interactive_oauth',
+    scope         VARCHAR(64)     NULL,
+    label         VARCHAR(100)    NULL,
+    priority      INT             NULL,
     status        ENUM('pending','starting','waiting','verifying','done','failed','cancelled') NOT NULL,
     verify_url    VARCHAR(2048)   NULL,
     user_code     VARCHAR(64)     NULL,
@@ -494,7 +501,11 @@ CREATE TABLE IF NOT EXISTS credential_login (
     updated_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     heartbeat_at  DATETIME        NULL,
     expires_at    DATETIME        NOT NULL,
+    conflict_credential_id BIGINT UNSIGNED NULL,
     KEY idx_credential_login_credential (credential_id, status),
+    KEY idx_credential_login_new (scope, label, status),
+    CONSTRAINT chk_credential_login_target
+        CHECK ((credential_id IS NULL) = (scope IS NOT NULL) AND (scope IS NULL) = (label IS NULL)),
     CONSTRAINT fk_credential_login_credential FOREIGN KEY (credential_id)
         REFERENCES credential (id) ON DELETE CASCADE,
     CONSTRAINT fk_credential_login_user FOREIGN KEY (created_by)
@@ -610,4 +621,5 @@ INSERT INTO schema_migration (version) VALUES
     ('058_schedule_attachments'),
     ('059_job_search_index'),
     ('060_tool_catalog'),
-    ('061_user_ui_locale');
+    ('061_user_ui_locale'),
+    ('062_credential_login_register');

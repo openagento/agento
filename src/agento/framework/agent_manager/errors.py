@@ -168,3 +168,15 @@ class CredentialLeasedError(RuntimeError):
         self.label = label
         self.lease_owner = lease_owner
         self.leased_until = leased_until
+
+
+class CredentialLabelTakenError(Exception):
+    """An insert-only register found a credential with the same ``(scope, label)``.
+
+    The row may be enabled or not. The message holds no secret (SEC-6).
+    """
+
+    def __init__(self, scope: str, label: str) -> None:
+        super().__init__(f"A credential named {label!r} already exists in scope {scope!r}.")
+        self.scope = scope
+        self.label = label

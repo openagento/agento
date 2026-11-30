@@ -422,6 +422,7 @@ its credentials show "no data" for limits, and a panel re-login of its credentia
 answers 400 only when the scope's `di.json` provider declares no `interactive_oauth`
 registration mode. A scope that declares the mode but whose authenticator has no
 `start_web_login` gets 201, and the worker then ends the login with `unsupported`.
+The worker also calls `register_from_secret(CredentialRegistrationMode.API_KEY, secret)` for a panel API-key registration; `web` never calls it.
 
 | Member | Called by | Returns |
 |---|---|---|
@@ -437,7 +438,7 @@ follows it or the CLI ended, so a pattern may end in an open token (`\S+`) and s
 whole URL or code when the CLI writes it in parts. `poll()` raises `AuthenticationError` when the CLI fails. The worker checks that
 `prompt.url` is `https`, keeps the code in memory only, and saves the result through
 `register_credential_and_dispatch`, the same function as `credential:register`. See
-[credentials.md](../cli/credentials.md#re-login-from-the-panel).
+[credentials.md](../cli/credentials.md#sign-in-and-registration-from-the-panel).
 
 ## Scoped config
 

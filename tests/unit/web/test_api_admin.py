@@ -469,7 +469,7 @@ def test_credentials_send_only_the_allow_list(web, monkeypatch):
     row = {"id": 1, "scope": "claude", "label": "main", "status": "error", "enabled": True,
            "error_msg": "refresh failed: sk-ant-oat01-SECRET", "error_source": "operator", "used_at": T,
            "expires_at": T, "token_limit": 1000, "tokens_used": 250, "call_count": 3, "pct_free": 75.0,
-           "token": "t", "access_token": "a", "refresh_token": "r", "credentials": {"x": 1}, "type": "oauth",
+           "token": "t", "access_token": "a", "refresh_token": "r", "credentials": {"x": 1}, "type": "oauth", "priority": 4,
            "limits": {"windows": [{"label": "5h", "used_pct": 20.0, "resets_at": None}], "balance_usd": None},
            "limits_at": T}
     monkeypatch.setattr(data, "get_credentials_with_usage", lambda conn: [row])
@@ -478,7 +478,7 @@ def test_credentials_send_only_the_allow_list(web, monkeypatch):
     assert body == [{"id": 1, "scope": "claude", "label": "main", "status": "error", "enabled": True,
                      "error_source": "operator", "used_at": "2026-10-02T12:00:00Z",
                      "expires_at": "2026-10-02T12:00:00Z", "token_limit": 1000, "tokens_used": 250,
-                     "call_count": 3, "pct_free": 75.0, "type": "oauth", "limits": row["limits"],
+                     "call_count": 3, "pct_free": 75.0, "type": "oauth", "priority": 4, "limits": row["limits"],
                      "limits_at": "2026-10-02T12:00:00Z"}]
 
 
@@ -845,3 +845,186 @@ def test_every_namespace_the_panel_gets_for_a_module_is_its_catalog_namespace(we
         "module.title": "Demo", "config.mode.label": "Mode", "acl.screen.demo_dir.page": "Demo",
         "acl.demo_dir.page": "Open the page", "acl.demo_dir.act": "Act"}
     assert "demo_dir" not in english
+
+
+# --- register a credential (AG-90) ---------------------------------------------------------
+
+def _creator(monkeypatch, *leaves):
+    sign_in_as(monkeypatch, SUPPORT_USER)
+    monkeypatch.setattr(accounts, "held_admin", lambda conn, role: list(leaves) if role == "support" else [])
+
+
+def _declared(monkeypatch, modes=None):
+    modes = {"claude": {"interactive_oauth", "api_key"}} if modes is None else modes
+    monkeypatch.setattr(admin_api, "_registration_modes", lambda: modes)
+
+
+GOOD = {"scope": "claude", "label": "main", "mode": "api_key", "priority": 5, "secret": "sk-ant-api03-SECRET"}
+
+
+@pytest.mark.parametrize(("change", "code"), [
+    ({"label": ""}, "INVALID_REQUEST"), ({"label": "   "}, "INVALID_REQUEST"),
+    ({"label": "x" * 101}, "INVALID_REQUEST"), ({"label": "a\nb"}, "INVALID_REQUEST"),
+    ({"label": 5}, "INVALID_REQUEST"), ({"scope": 5}, "INVALID_REQUEST"), ({"mode": "x"}, "INVALID_REQUEST"),
+    ({"priority": -1}, "CREDENTIAL_PRIORITY_INVALID"), ({"priority": 1001}, "CREDENTIAL_PRIORITY_INVALID"),
+    ({"priority": True}, "CREDENTIAL_PRIORITY_INVALID"),
+    ({"secret": "a b"}, "INVALID_REQUEST"), ({"secret": ""}, "INVALID_REQUEST"),
+    ({"secret": None}, "INVALID_REQUEST"), ({"mode": "interactive_oauth"}, "INVALID_REQUEST"),
+])
+def test_register_validates_the_body(web, monkeypatch, change, code):
+    from agento.framework.agent_manager import credential_login
+
+    _creator(monkeypatch, "admin.credentials.create")
+    _declared(monkeypatch)
+    request = MagicMock(return_value=1)
+    monkeypatch.setattr(credential_login, "request_registration", request)
+    r = _call(web, "POST", "/api/admin/credentials", {**GOOD, **change})
+    assert r.status_code == 400 and r.json()["code"] == code
+    request.assert_not_called()
+
+
+def test_register_trims_and_sends(web, monkeypatch):
+    from agento.framework.agent_manager import credential_login
+
+    _creator(monkeypatch, "admin.credentials.create")
+    _declared(monkeypatch)
+    request = MagicMock(return_value=12)
+    monkeypatch.setattr(credential_login, "request_registration", request)
+    r = _call(web, "POST", "/api/admin/credentials", {**GOOD, "label": "  main  ", "secret": " sk-1 "})
+    assert (r.status_code, r.json()) == (201, {"login_id": 12})
+    kw = request.call_args.kwargs
+    assert (kw["label"], kw["secret"], kw["user_id"], kw["priority"]) == ("main", "sk-1", SUPPORT_USER.id, 5)
+    request.reset_mock()
+    r = _call(web, "POST", "/api/admin/credentials", {**GOOD, "mode": "interactive_oauth", "secret": None})
+    assert r.status_code == 201 and request.call_args.kwargs["secret"] is None
+
+
+@pytest.mark.parametrize(("result", "status", "code"), [
+    ("unsupported", 400, "REGISTRATION_UNSUPPORTED"), ("active", 409, "LOGIN_ALREADY_RUNNING"),
+    (("label_taken", 9), 409, "CREDENTIAL_LABEL_TAKEN")])
+def test_register_maps_refusals(web, monkeypatch, result, status, code):
+    from agento.framework.agent_manager import credential_login
+
+    _creator(monkeypatch, "admin.credentials.create")
+    _declared(monkeypatch)
+    monkeypatch.setattr(credential_login, "request_registration", lambda *a, **k: result)
+    r = _call(web, "POST", "/api/admin/credentials", GOOD)
+    assert (r.status_code, r.json()["code"]) == (status, code)
+    if code == "CREDENTIAL_LABEL_TAKEN":
+        assert r.json()["credential_id"] == 9 and r.json()["params"] == {"id": 9}
+
+
+def test_register_never_echoes_the_secret(web, monkeypatch, caplog):
+    from agento.framework.agent_manager import credential_login
+
+    _creator(monkeypatch, "admin.credentials.create")
+    _declared(monkeypatch)
+    caplog.set_level("DEBUG")
+    for result in (3, "unsupported", "active", ("label_taken", 9)):
+        monkeypatch.setattr(credential_login, "request_registration", lambda *a, result=result, **k: result)
+        r = _call(web, "POST", "/api/admin/credentials", GOOD)
+        assert "SECRET" not in r.text
+    bad = _call(web, "POST", "/api/admin/credentials", {**GOOD, "secret": "SECRET with space"})
+    assert "SECRET" not in bad.text and "SECRET" not in caplog.text
+
+
+def test_credential_scopes_lists_enabled_modules_only(web, monkeypatch):
+    _creator(monkeypatch, "admin.credentials.create")
+    from types import SimpleNamespace as NS
+
+    from agento.framework.harness import CredentialRegistrationMode as M
+
+    def provider(scope, *modes):
+        return NS(credential_scope=scope, registration_modes=modes)
+
+    declarations = [NS(descriptor=NS(providers=[provider("claude", M.INTERACTIVE_OAUTH, M.API_KEY, M.ACCESS_TOKEN),
+                                                provider(None, M.API_KEY)])),
+                    NS(descriptor=NS(providers=[provider("pi", M.ACCESS_TOKEN)]))]
+    import agento.framework.harness as harness
+    monkeypatch.setattr(harness, "enumerate_harness_declarations", lambda root: declarations)
+    r = _call(web, "GET", "/api/admin/credential-scopes")
+    assert r.status_code == 200 and r.json() == [{"scope": "claude", "modes": ["api_key", "interactive_oauth"]}]
+
+
+def test_priority_route(web, monkeypatch):
+    sign_in_as(monkeypatch, ADMIN)
+    store = MagicMock(return_value=True)
+    from agento.framework.agent_manager import credential_store
+    monkeypatch.setattr(credential_store, "set_credential_priority", store)
+    monkeypatch.setattr(admin_api, "_credential_exists", lambda conn, cid: cid == 4)
+    assert _call(web, "POST", "/api/admin/credentials/4/priority", {"priority": 7}).status_code == 204
+    assert store.call_args.args[1:] == (4, 7)
+    assert _call(web, "POST", "/api/admin/credentials/5/priority", {"priority": 7}).status_code == 404
+    for bad in (-1, 1001, "7", True, None):
+        r = _call(web, "POST", "/api/admin/credentials/4/priority", {"priority": bad})
+        assert (r.status_code, r.json()["code"]) == (400, "CREDENTIAL_PRIORITY_INVALID")
+
+
+def test_priority_route_commits(monkeypatch):
+    """`web` never commits after a handler: the write itself must (a lost edit looked like a 204)."""
+    from types import SimpleNamespace
+
+    from agento.framework.agent_manager import credential_store
+    events = []
+    monkeypatch.setattr(credential_store, "set_credential_priority", lambda conn, cid, p: events.append("write") or True)
+    monkeypatch.setattr(admin_api, "_credential_exists", lambda conn, cid: True)
+    conn = MagicMock()
+    conn.commit.side_effect = lambda: events.append("commit")
+    req = SimpleNamespace(params={"id": "4"}, json={"priority": 7}, conn=conn)
+    assert admin_api.set_credential_priority(req).status == 204
+    assert events == ["write", "commit"]
+
+
+def test_do_set_credential_priority_commits(monkeypatch):
+    from agento.framework.agent_manager import credential_store
+    store = MagicMock(return_value=True)
+    monkeypatch.setattr(credential_store, "set_credential_priority", store)
+    conn = MagicMock()
+    assert data.do_set_credential_priority(conn, 4, 7) is True
+    assert store.call_args.args == (conn, 4, 7)
+    conn.ping.assert_called_once()
+    conn.commit.assert_called_once()
+
+
+def test_login_routes_for_a_create_only_user(web, monkeypatch):
+    from agento.framework.agent_manager import credential_login
+
+    _creator(monkeypatch, "admin.credentials.create")
+    row = {"status": "waiting", "verify_url": None, "user_code": None, "needs_code": 0, "error_code": None,
+           "expires_at": None, "credential_id": None, "conflict_label": None, "is_new": 1, "created_by": 3}
+    login = {"row": row}
+    monkeypatch.setattr(credential_login, "get_login", lambda conn, i: login["row"])
+    monkeypatch.setattr(credential_login, "put_code", lambda *a: None)
+    monkeypatch.setattr(credential_login, "cancel_login", lambda *a: True)
+    r = _call(web, "GET", "/api/admin/credential-logins/8")
+    assert r.status_code == 200 and "created_by" not in r.json()
+    assert r.json()["is_new"] is True and r.json()["credential_id"] is None and r.json()["conflict_label"] is None
+    assert _call(web, "POST", "/api/admin/credential-logins/8/code", {"code": "abc"}).status_code == 204
+    assert _call(web, "POST", "/api/admin/credential-logins/8/cancel").status_code == 204
+    for changed in ({"is_new": 0}, {"created_by": 99}, {"created_by": None}):
+        login["row"] = {**row, **changed}
+        for method, path, body in (("GET", "", None), ("POST", "/code", {"code": "abc"}), ("POST", "/cancel", None)):
+            assert _call(web, method, f"/api/admin/credential-logins/8{path}", body).status_code == 404
+    monkeypatch.setattr(credential_login, "get_login", lambda conn, i: None)
+    assert _call(web, "GET", "/api/admin/credential-logins/8").status_code == 404
+
+
+def test_an_edit_user_reads_any_login(web, monkeypatch):
+    from agento.framework.agent_manager import credential_login
+
+    _creator(monkeypatch, "admin.credentials.edit")
+    row = {"status": "done", "verify_url": None, "user_code": None, "needs_code": 0, "error_code": None,
+           "expires_at": None, "credential_id": 2, "conflict_label": "other", "is_new": 0, "created_by": 99}
+    monkeypatch.setattr(credential_login, "get_login", lambda conn, i: row)
+    r = _call(web, "GET", "/api/admin/credential-logins/8")
+    assert r.status_code == 200 and r.json()["is_new"] is False and r.json()["conflict_label"] == "other"
+
+
+def test_the_register_leaves_do_not_cross(web, monkeypatch):
+    _declared(monkeypatch)
+    _creator(monkeypatch, "admin.credentials.create")
+    assert _call(web, "POST", "/api/admin/credentials/4/priority", {"priority": 1}).status_code == 403
+    assert _call(web, "POST", "/api/admin/credentials/4/login").status_code == 403
+    _creator(monkeypatch, "admin.credentials.edit")
+    assert _call(web, "POST", "/api/admin/credentials", GOOD).status_code == 403
+    assert _call(web, "GET", "/api/admin/credential-scopes").status_code == 403

@@ -8,6 +8,8 @@
     "schedule": "harmonogram",
     "artifact": "artefakt",
     "conversation": "rozm[oó]w",
-    "skill": "umiejętnoś"
+    "skill": "umiejętnoś",
+    "priority": "priorytet",
+    "API key": "klucz\\p{L}* API"
   }
 }

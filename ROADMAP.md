@@ -376,8 +376,16 @@ The `agent_view/model` tester (DECISIONS.md 2026-10-07) runs from the panel **Te
 Phases 3–4 of the panel improvements (DECISIONS.md 2026-10-04) shipped OAuth re-login and
 limits. Still open:
 
-- **API-key re-login from the panel.** Today an API key is replaced only with
-  `credential:register --with-api-key`. A panel form needs the same per-login sealing as the code.
+- **Replace the API key of an existing credential from the panel.** A new key is added from the
+  panel (AG-90); an existing credential's key is replaced only with
+  `credential:register --with-api-key`.
+- **`codex_access_token` (JWT) from the panel.** Registration from the panel takes OAuth and API
+  key only; the JWT stays in the CLI.
+- **Enable a disabled credential again from the panel.** A taken name of a disabled credential is
+  refused with its id; there is no re-enable.
+- **`token_limit` in the Add credential form.** The CLI sets it; the form does not.
+- **Highlight or scroll to the new row after an add.** It needs a `DataTable` change in
+  `packages/ui`.
 - **`codex_access_token` limits.** `fetch_limits` covers Codex `oauth` only; an access-token
   credential stores "no data".
 - **Post-run capture shares the release's commit.** `Consumer._finish_credential_lifecycle`

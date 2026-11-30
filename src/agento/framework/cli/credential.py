@@ -113,36 +113,22 @@ def _validate_scope(scope: str) -> str:
 
 def _warn_on_duplicate_account(conn, scope: str, label: str, credentials: dict) -> None:
     """Warn (do not block) when another enabled credential in ``scope`` already holds the
-    same OAuth account as the one being registered.
-
-    Two rows on one ``oauthAccount`` both rotate the SAME single-use refresh token, so a
-    concurrent pick races and can invalidate the chain — the failure mode AG-45 flags. The
-    account comes from the authenticator, not the label, so a mislabelled duplicate is
-    still caught. Skipped for API-key credentials (no account to compare) and for the row's
-    own label (re-registering / refreshing the same credential is not a duplicate)."""
-    from ..agent_manager import list_credentials
+    same OAuth account as the one being registered (see ``find_account_clash``)."""
+    from ..agent_manager.credential_store import find_account_clash
     from ..harness import account_label_for_scope
 
-    incoming = account_label_for_scope(scope, credentials)
-    if not incoming:
-        return
     try:
-        existing = list_credentials(conn, scope=scope, enabled_only=True)
+        clash = find_account_clash(conn, scope, label, credentials)
     except Exception:
         # A read-side hiccup must never abort a registration; the warning is advisory.
         return
-    clashes = [
-        c for c in existing
-        if c.label != label and account_label_for_scope(c.scope, c.credentials) == incoming
-    ]
-    if not clashes:
+    if clash is None:
         return
-    others = ", ".join(f"[{c.id}] {c.label}" for c in clashes)
     print(
-        f"Warning: account {incoming} is already registered in scope {scope!r} under "
-        f"{others}. Two credentials for one account share a single-use refresh token and "
-        f"race on rotation — deregister one (agento credential:deregister <id>) unless the "
-        f"duplicate is intentional.",
+        f"Warning: account {account_label_for_scope(scope, credentials)} is already registered "
+        f"in scope {scope!r} under [{clash.id}] {clash.label}. Two credentials for one account "
+        f"share a single-use refresh token and race on rotation — deregister one "
+        f"(agento credential:deregister <id>) unless the duplicate is intentional.",
         file=sys.stderr,
     )
 
@@ -632,16 +618,24 @@ class CredentialSetPriorityCommand:
 
     def configure(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument("credential_id", type=int)
-        parser.add_argument("priority", type=int, help="Integer; lower = used first; default 0")
+        parser.add_argument("priority", type=int, help="Integer 0 to 1000; lower = used first; default 0")
 
     def execute(self, args: argparse.Namespace) -> None:
-        from ..agent_manager.credential_store import set_credential_priority
+        from ..agent_manager.credential_store import (
+            PRIORITY_MAX,
+            PRIORITY_MIN,
+            set_credential_priority,
+        )
 
         db_config, _, _ = _load_framework_config()
         logger = get_logger("agent-manager")
         conn = get_connection_or_exit(db_config)
         try:
-            found = set_credential_priority(conn, args.credential_id, args.priority, logger=logger)
+            try:
+                found = set_credential_priority(conn, args.credential_id, args.priority, logger=logger)
+            except ValueError:
+                print(f"Error: priority must be an integer from {PRIORITY_MIN} to {PRIORITY_MAX}", file=sys.stderr)
+                sys.exit(1)
             conn.commit()
             if found:
                 print(f"Credential [{args.credential_id}] priority set to {args.priority}")

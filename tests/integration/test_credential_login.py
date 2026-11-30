@@ -3,6 +3,8 @@ CLIs (honest doubles: they print what the real CLIs print, read a line, write th
 real CLIs write, and exit 0 or 1)."""
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import os
 import re
@@ -16,8 +18,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pymysql
 import pytest
 
+from agento.framework import crypto
 from agento.framework.access import accounts, sessions
 from agento.framework.agent_manager import credential_login
 from agento.framework.agent_manager.models import CredentialRecord, encrypt_credentials
@@ -92,12 +96,12 @@ def events():
         yield manager
 
 
-def _credential(conn, scope: str, *, enabled=True, type_="oauth", label="cl-main") -> int:
+def _credential(conn, scope: str, *, enabled=True, type_="oauth", label="cl-main", payload=None) -> int:
     with conn.cursor() as cur:
         cur.execute(
             "INSERT INTO credential (agent_type, scope, type, label, credentials, enabled) "
             "VALUES (%s, %s, %s, %s, %s, %s)",
-            (scope, scope, type_, label, encrypt_credentials({"subscription_key": "old-at"}), enabled),
+            (scope, scope, type_, label, encrypt_credentials(payload or {"subscription_key": "old-at"}), enabled),
         )
         return cur.lastrowid
 
@@ -174,7 +178,8 @@ def test_claude_code_flow_end_to_end(db, clis, events, caplog):
     login_id = _login(db, cid)
     state = _web(admin_api.credential_login_state, id=login_id).body
     assert state["status"] == "pending" and set(state) == {
-        "status", "verify_url", "user_code", "needs_code", "error_code", "expires_at"}
+        "status", "verify_url", "user_code", "needs_code", "error_code", "expires_at", "credential_id",
+        "conflict_label", "is_new"}
 
     caplog.set_level(logging.DEBUG)
     worker = _start_worker(login_id, clis, logging.getLogger("cl-test"))
@@ -716,10 +721,36 @@ class _RecordingCursor:
 _CREDENTIAL_LOCK = re.compile(r"FROM credential WHERE id (=|IN) .*FOR UPDATE")
 # A DELETE of a child row takes no lock on the parent, so it is not in the class.
 _LOGIN_WRITE = re.compile(r"^(UPDATE credential_login|INSERT INTO credential_login)|FROM credential_login .*FOR UPDATE")
+_LOGIN_ROW_LOCK = re.compile(r"SELECT id FROM credential_login WHERE id = %s FOR UPDATE")
+# `mark_stale` fails the new-credential rows by primary key, with no credential lock.
+_NEW_ROWS_SWEEP = re.compile(r"^UPDATE credential_login SET status = 'failed'.* AND id IN \(")
+
+
+def _lock_order_breaks(txs, *, new_credential: bool) -> list:
+    """A re-login write needs its credential lock before it. A new-credential write (and
+    the sweep of NULL-target rows) needs no credential lock before it, and its first lock
+    is its own login row (a new row's INSERT has nothing to lock)."""
+    breaks = []
+    for tx in txs:
+        for i, sql in enumerate(tx):
+            if not _LOGIN_WRITE.search(sql):
+                continue
+            credential_locked = any(_CREDENTIAL_LOCK.search(s) for s in tx[:i])
+            new_rows_sweep = bool(_NEW_ROWS_SWEEP.search(sql))
+            if new_credential or new_rows_sweep:
+                anchored = (new_rows_sweep or sql.startswith("INSERT INTO credential_login")
+                            or any(_LOGIN_ROW_LOCK.fullmatch(s) for s in tx[:i + 1]))
+                ok = anchored and not credential_locked
+            else:
+                ok = credential_locked
+            if not ok:
+                breaks.append((tx, sql))
+    return breaks
 
 
 def test_every_login_write_locks_the_credential_row_first(db, events, tmp_path):
-    """Class guard: one lock order on every path, credential row then login row."""
+    """Class guard: one lock order on every path. A re-login locks its credential row, then
+    the login row. A new-credential login locks its login row and no credential row."""
     from agento.framework.agent_manager.auth import AuthResult
 
     log = logging.getLogger("cl-test")
@@ -750,10 +781,35 @@ def test_every_login_write_locks_the_credential_row_first(db, events, tmp_path):
         assert _row(db, stale)["error_code"] == "abandoned"
     finally:
         raw.close()
+    assert _lock_order_breaks(rec.txs, new_credential=False) == []
 
-    unlocked = [(tx, sql) for tx in rec.txs for i, sql in enumerate(tx)
-                if _LOGIN_WRITE.search(sql) and not any(_CREDENTIAL_LOCK.search(s) for s in tx[:i])]
-    assert unlocked == []
+    raw = _test_connection()
+    rec = _Recorder(raw)
+    try:
+        login_id = _register(rec)
+        assert credential_login.claim(rec, login_id)
+        assert credential_login._fenced(rec, login_id, ("starting",), "status = 'waiting', needs_code = TRUE, "
+                                        "heartbeat_at = UTC_TIMESTAMP()")
+        assert credential_login._heartbeat(rec, login_id)["status"] == "waiting"
+        assert credential_login.put_code(rec, login_id, CODE) is None
+        assert credential_login._take_code(rec, login_id, log) == CODE
+        credential_login._save_new(rec, login_id, {"subscription_key": "new-at"}, "oauth", needs_code=True,
+                                   logger=log)
+        assert _row(db, login_id)["status"] == "done"
+
+        cancelled = _register(rec, label="cl-c")
+        assert credential_login.cancel_login(rec, cancelled)
+        failed = _register(rec, label="cl-f")
+        credential_login._finish(rec, failed, "cli_failed", log)
+        stale = _register(rec, label="cl-s")
+        with db.cursor() as cur:
+            cur.execute("UPDATE credential_login SET status = 'waiting', heartbeat_at = UTC_TIMESTAMP() - "
+                        "INTERVAL 31 SECOND WHERE id = %s", (stale,))
+        credential_login.sweep(rec, tmp_path)
+        assert _row(db, stale)["error_code"] == "abandoned"
+    finally:
+        raw.close()
+    assert _lock_order_breaks(rec.txs, new_credential=True) == []
 
 
 def test_the_sweep_keeps_the_home_of_a_login_that_starts_while_it_runs(db, tmp_path, monkeypatch):
@@ -781,3 +837,287 @@ def test_the_sweep_keeps_the_home_of_a_login_that_starts_while_it_runs(db, tmp_p
     finally:
         conn.close()
     assert (tmp_path / f"{started[0]}-new").is_dir()
+
+
+# --- a login that makes a new credential (AG-90) ----------------------------------------
+
+MODES = {"claude": {"interactive_oauth", "api_key"}, "codex": {"interactive_oauth"}}
+SECRET = "sk-ant-api03-cl-test-secret"
+
+
+def _register(conn, *, scope="claude", label="cl-new", mode="interactive_oauth", priority=0, secret=None,
+              modes=MODES):
+    return credential_login.request_registration(conn, scope=scope, label=label, mode=mode, priority=priority,
+                                                 secret=secret, user_id=_admin["id"], modes=modes)
+
+
+def _by_label(conn, scope, label) -> dict | None:
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM credential WHERE scope = %s AND label = %s", (scope, label))
+        return cur.fetchone()
+
+
+def _as_bytes(value) -> bytes:
+    if value is None:
+        return b""
+    return value.encode() if isinstance(value, str) else bytes(value) if isinstance(value, (bytes, bytearray)) \
+        else str(value).encode()
+
+
+def _holds_plain(row: dict, secret: str) -> bool:
+    return any(secret.encode() in _as_bytes(v) for v in row.values())
+
+
+def _id_token(email: str) -> str:
+    claims = base64.urlsafe_b64encode(json.dumps({"email": email}).encode()).rstrip(b"=").decode()
+    return f"e30.{claims}.sig"
+
+
+@pytest.mark.parametrize("scope", ["claude", "codex"])
+def test_new_oauth_login_creates_the_credential_end_to_end(db, clis, events, scope):
+    login_id = _register(db, scope=scope, priority=7)
+    worker = _start_worker(login_id, clis, logging.getLogger("cl-test"))
+    _wait(lambda: _row(db, login_id)["status"] == "waiting")
+    if scope == "claude":
+        assert _web(admin_api.credential_login_code, "POST", {"code": CODE}, id=login_id).status == 204
+    else:
+        (_home(clis) / "go").touch()
+    worker.join(20)
+    assert not worker.is_alive()
+
+    _assert_terminal(_row(db, login_id), "done")
+    cred = _by_label(db, scope, "cl-new")
+    assert (cred["priority"], cred["type"], cred["enabled"]) == (7, "oauth", 1)
+    (_name, event), = [c.args for c in events.dispatch.call_args_list if c.args[0] == "credential_register_after"]
+    assert (event.credential_id, event.scope, event.label) == (cred["id"], scope, "cl-new")
+    state = credential_login.get_login(db, login_id)
+    assert (state["credential_id"], state["is_new"], state["created_by"], state["conflict_label"]) == (
+        cred["id"], True, _admin["id"], None)
+    assert not any(clis.iterdir())
+
+
+def test_new_api_key_is_registered_and_the_box_is_cleared(db, clis, events, caplog):
+    caplog.set_level(logging.DEBUG)
+    login_id = _register(db, mode="api_key", secret=SECRET)
+    assert _row(db, login_id)["code_box"] is not None and not _holds_plain(_row(db, login_id), SECRET)
+
+    _run_claimed(login_id, clis)
+
+    _assert_terminal(_row(db, login_id), "done")
+    cred = _by_label(db, "claude", "cl-new")
+    assert cred["type"] == "anthropic_api_key" and not _holds_plain(cred, SECRET)
+    assert _stored(db, cred["id"]).credentials["api_key"] == SECRET
+    assert credential_login.get_login(db, login_id)["credential_id"] == cred["id"]
+    assert SECRET not in caplog.text
+    assert not clis.exists()  # a key needs no temp HOME
+
+
+def test_a_wrong_vendor_key_is_invalid_secret(db, clis, events, caplog):
+    caplog.set_level(logging.DEBUG)
+    secret = "sk-proj-cl-test-openai-secret"
+    login_id = _register(db, mode="api_key", secret=secret)
+    _run_claimed(login_id, clis)
+    _assert_terminal(_row(db, login_id), "failed", "invalid_secret")
+    assert _by_label(db, "claude", "cl-new") is None
+    assert secret not in caplog.text and "OpenAI" not in caplog.text  # only the class name is logged
+    assert "AuthenticationError" in caplog.text
+    events.dispatch.assert_not_called()
+
+
+def test_an_api_key_with_no_authenticator_is_unsupported(db, clis, events, monkeypatch):
+    monkeypatch.setattr("agento.framework.harness.get_authenticator", lambda scope: None)
+    login_id = _register(db, mode="api_key", secret=SECRET)
+    _run_claimed(login_id, clis)
+    _assert_terminal(_row(db, login_id), "failed", "unsupported")
+    assert _by_label(db, "claude", "cl-new") is None
+
+
+@pytest.mark.parametrize("case", [
+    "undeclared_mode", "undeclared_scope", "mode_outside_the_panel", "taken_enabled", "taken_disabled", "active"])
+def test_request_registration_refusals(db, case):
+    holder = None
+    if case.startswith("taken"):
+        holder = _credential(db, "claude", label="cl-new", enabled=case == "taken_enabled")
+    if case == "active":
+        assert isinstance(_register(db), int)
+    kwargs = {
+        "undeclared_mode": {"mode": "api_key", "secret": SECRET, "modes": {"claude": {"interactive_oauth"}}},
+        "undeclared_scope": {"scope": "pi"},
+        "mode_outside_the_panel": {"scope": "codex", "mode": "access_token", "secret": "x",
+                                   "modes": {"codex": {"access_token"}}},
+    }.get(case, {})
+    expected = {"taken_enabled": ("label_taken", holder), "taken_disabled": ("label_taken", holder),
+                "active": "active"}.get(case, "unsupported")
+    assert _register(db, **kwargs) == expected
+    with db.cursor() as cur:
+        cur.execute("SELECT COUNT(*) AS n FROM credential_login WHERE credential_id IS NULL")
+        assert cur.fetchone()["n"] == (1 if case == "active" else 0)
+
+
+@pytest.mark.parametrize("priority", [-1, 1001, True, "5"])
+def test_request_registration_refuses_a_priority_out_of_range(db, priority):
+    with pytest.raises(ValueError):
+        _register(db, priority=priority)
+
+
+def test_two_new_logins_for_one_label_one_wins(db, clis, events, monkeypatch):
+    first = _register(db, mode="api_key", secret="sk-ant-first")
+    with db.cursor() as cur:  # a second request that passed the `active` check before the first was saved
+        cur.execute(
+            "INSERT INTO credential_login (mode, scope, label, priority, status, code_box, expires_at) "
+            "VALUES ('api_key', 'claude', 'cl-new', 0, 'pending', %s, UTC_TIMESTAMP() + INTERVAL 15 MINUTE)",
+            (crypto.encrypt("sk-ant-second"),),
+        )
+        second = cur.lastrowid
+    barrier = threading.Barrier(2)
+    real = credential_login.find_account_clash
+
+    def both_hold_their_login_lock(*args, **kwargs):
+        barrier.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(credential_login, "find_account_clash", both_hold_their_login_lock)
+    errors: list[Exception] = []
+
+    def run(login_id):
+        try:
+            _run_claimed(login_id, clis)
+        except Exception as exc:  # the test reports it
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in (first, second)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert errors == [] and not barrier.broken
+    rows = {i: _row(db, i) for i in (first, second)}
+    assert sorted((r["status"], r["error_code"]) for r in rows.values()) == [("done", None), ("failed", "label_taken")]
+    for r in rows.values():
+        assert r["code_box"] is None
+    winner = next(i for i, r in rows.items() if r["status"] == "done")
+    cred = _by_label(db, "claude", "cl-new")
+    assert _stored(db, cred["id"]).credentials["api_key"] == {first: "sk-ant-first", second: "sk-ant-second"}[winner]
+    assert [credential_login.get_login(db, i)["credential_id"] for i in (first, second)] == [cred["id"]] * 2
+
+
+def test_cancel_and_put_code_work_on_a_new_credential_login(db):
+    login_id = _register(db)
+    with db.cursor() as cur:
+        cur.execute("UPDATE credential_login SET status = 'waiting', needs_code = TRUE, "
+                    "heartbeat_at = UTC_TIMESTAMP() WHERE id = %s", (login_id,))
+    assert _web(admin_api.credential_login_code, "POST", {"code": CODE}, id=login_id).status == 204
+    assert _row(db, login_id)["code_box"] is not None and not _holds_plain(_row(db, login_id), CODE)
+    assert _web(admin_api.cancel_credential_login, "POST", id=login_id).status == 204
+    _assert_terminal(_row(db, login_id), "cancelled")
+
+
+def test_sweep_expires_and_abandons_new_credential_logins(db, tmp_path):
+    expired = _register(db, label="cl-a")
+    stale = _register(db, label="cl-b")
+    live = _register(db, label="cl-c")
+    relogin = _login(db, _credential(db, "claude"))
+    with db.cursor() as cur:
+        cur.execute("UPDATE credential_login SET expires_at = UTC_TIMESTAMP() - INTERVAL 1 SECOND "
+                    "WHERE id = %s", (expired,))
+        cur.execute("UPDATE credential_login SET status = 'waiting', code_box = 'box', heartbeat_at = "
+                    "UTC_TIMESTAMP() - INTERVAL 31 SECOND WHERE id IN (%s, %s)", (stale, relogin))
+    conn = _test_connection()
+    try:
+        credential_login.sweep(conn, tmp_path)
+    finally:
+        conn.close()
+    _assert_terminal(_row(db, expired), "failed", "expired")
+    _assert_terminal(_row(db, stale), "failed", "abandoned")
+    _assert_terminal(_row(db, relogin), "failed", "abandoned")
+    assert _row(db, live)["status"] == "pending"
+
+
+def test_clash_is_recorded(db, events, monkeypatch):
+    token = _id_token("cl@example.com")
+    monkeypatch.setattr("agento.framework.harness.registry.get_authenticator",
+                        {"codex": CodexCredentialAuthenticator()}.get)
+    old = _credential(db, "codex", label="cl-old", payload={"id_token": token})
+    login_id = _register(db, scope="codex")
+    with db.cursor() as cur:
+        cur.execute("UPDATE credential_login SET status = 'verifying' WHERE id = %s", (login_id,))
+    conn = _test_connection()
+    try:
+        credential_login._save_new(conn, login_id, {"id_token": token, "subscription_key": "new-at"}, "oauth",
+                                   needs_code=True, logger=logging.getLogger("cl-test"))
+    finally:
+        conn.close()
+    state = credential_login.get_login(db, login_id)
+    assert (state["status"], state["conflict_label"]) == ("done", "cl-old")
+    assert _row(db, login_id)["conflict_credential_id"] == old
+    assert _by_label(db, "codex", "cl-new")["enabled"]  # a warning only: the panel offers the disable
+
+
+def test_a_clash_check_that_fails_does_not_stop_the_save(db, events, monkeypatch, caplog):
+    def unreadable(*args, **kwargs):
+        raise ValueError("cl-test-detail")
+
+    monkeypatch.setattr(credential_login, "find_account_clash", unreadable)
+    caplog.set_level(logging.DEBUG)
+    login_id = _register(db)
+    with db.cursor() as cur:
+        cur.execute("UPDATE credential_login SET status = 'verifying' WHERE id = %s", (login_id,))
+    conn = _test_connection()
+    try:
+        credential_login._save_new(conn, login_id, {"subscription_key": "new-at"}, "oauth", needs_code=True,
+                                   logger=logging.getLogger("cl-test"))
+    finally:
+        conn.close()
+    state = credential_login.get_login(db, login_id)
+    assert (state["status"], state["conflict_label"]) == ("done", None)
+    assert "ValueError" in caplog.text and "cl-test-detail" not in caplog.text
+
+
+def test_a_cancel_during_a_new_credential_save_does_not_deadlock(db):
+    """A new-credential save locks its login row, then inserts the credential. The cancel
+    takes the same login row first, so it waits and does not form a lock cycle."""
+    login_id = _register(db)
+    with db.cursor() as cur:
+        cur.execute("UPDATE credential_login SET status = 'verifying' WHERE id = %s", (login_id,))
+    saver = _test_connection()
+    errors: list[Exception] = []
+    found: list[bool] = []
+
+    def cancel():
+        conn = _test_connection()
+        try:
+            found.append(credential_login.cancel_login(conn, login_id))
+        except Exception as exc:  # the test reports it
+            errors.append(exc)
+        finally:
+            conn.close()
+
+    try:
+        with saver.cursor() as cur:
+            cur.execute("SELECT id FROM credential_login WHERE id = %s FOR UPDATE", (login_id,))  # as `_save_new`
+            t = threading.Thread(target=cancel)
+            t.start()
+            time.sleep(0.5)  # the cancel is now waiting
+            cur.execute("UPDATE credential_login SET status = 'done', code_box = NULL WHERE id = %s", (login_id,))
+            cur.execute("INSERT INTO credential (agent_type, scope, type, label, credentials) "
+                        "VALUES ('claude', 'claude', 'oauth', 'cl-new', %s)",
+                        (encrypt_credentials({"subscription_key": "new-at"}),))
+        saver.commit()
+    except Exception as exc:  # the test reports it
+        errors.append(exc)
+    finally:
+        saver.close()
+    t.join(20)
+    assert (errors, found) == ([], [True])
+    assert _row(db, login_id)["status"] == "done"  # the save won; the cancel found no active row
+
+
+@pytest.mark.parametrize("target", ["both", "neither", "scope_without_label"])
+def test_the_db_refuses_a_login_row_without_exactly_one_target(db, target):
+    cid = _credential(db, "claude")
+    credential_id, scope, label = {"both": (cid, "claude", "cl-new"), "neither": (None, None, None),
+                                   "scope_without_label": (None, "claude", None)}[target]
+    with pytest.raises(pymysql.err.MySQLError) as refused, db.cursor() as cur:
+        cur.execute("INSERT INTO credential_login (credential_id, scope, label, status, expires_at) "
+                    "VALUES (%s, %s, %s, 'pending', UTC_TIMESTAMP())", (credential_id, scope, label))
+    assert refused.value.args[0] == 3819  # ER_CHECK_CONSTRAINT_VIOLATED

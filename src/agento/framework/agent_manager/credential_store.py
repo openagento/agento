@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pymysql
 
-from .errors import CredentialLeasedError
+from .errors import CredentialLabelTakenError, CredentialLeasedError
 from .models import CredentialRecord, encrypt_credentials
 
 # Initial TTL of the lease taken when a refresh-imminent credential is claimed: by a job
@@ -46,6 +46,39 @@ def lease_owner_for_job(job_id: int, attempt: int) -> str:
     return f"job-{int(job_id)}-attempt-{int(attempt)}"
 
 
+PRIORITY_MIN = 0
+PRIORITY_MAX = 1000
+_DUPLICATE_KEY = 1062
+
+
+def validate_priority(value: object) -> int:
+    """Return ``value`` when it is an int (not a bool) from PRIORITY_MIN to PRIORITY_MAX."""
+    if isinstance(value, bool) or not isinstance(value, int) or not PRIORITY_MIN <= value <= PRIORITY_MAX:
+        raise ValueError(f"priority must be an integer from {PRIORITY_MIN} to {PRIORITY_MAX}")
+    return value
+
+
+def find_account_clash(conn: pymysql.Connection, scope: str, label: str, credentials: dict) -> CredentialRecord | None:
+    """The enabled credential with the lowest id in ``scope`` that holds the same OAuth account
+    as ``credentials`` under another label, or ``None``.
+
+    Two rows on one account rotate the SAME single-use refresh token, so a concurrent pick
+    races and can invalidate the chain (AG-45). The account comes from the authenticator, not
+    the label. API-key credentials have no account, so they never clash. A read error is
+    not hidden here; the caller decides (the CLI warns only).
+    """
+    from ..harness import account_label_for_scope
+
+    incoming = account_label_for_scope(scope, credentials)
+    if not incoming:
+        return None
+    clashes = [
+        c for c in list_credentials(conn, scope=scope, enabled_only=True)
+        if c.label != label and account_label_for_scope(c.scope, c.credentials) == incoming
+    ]
+    return min(clashes, key=lambda c: c.id, default=None)
+
+
 def register_credential(
     conn: pymysql.Connection,
     scope: str,
@@ -54,6 +87,8 @@ def register_credential(
     token_limit: int = 0,
     type: str = "oauth",
     logger: logging.Logger | None = None,
+    priority: int = 0,
+    create_only: bool = False,
 ) -> CredentialRecord:
     """Register or refresh a token. type defaults to 'oauth' to keep existing
     OAuth-only callers (interactive auth, capture_refreshed_credentials)
@@ -62,10 +97,19 @@ def register_credential(
 
     Note: ``priority`` is intentionally NOT in the ON DUPLICATE KEY UPDATE list —
     re-registering an existing label (e.g. credential:refresh) preserves any
-    operator-set priority.
+    operator-set priority. ``priority`` only sets the value of a NEW row.
+
+    ``create_only`` does a plain INSERT and raises ``CredentialLabelTakenError`` when the
+    ``(scope, label)`` row exists, enabled or not. It does no locking read: ``SELECT ... FOR
+    UPDATE`` on a missing key takes a gap lock, and two such transactions deadlock on their
+    INSERTs (error 1213). A new row has no lease, so the lease check is not needed. A
+    concurrent loser waits for the winner's insert lock and then gets 1062.
     """
+    validate_priority(priority)
     encrypted = encrypt_credentials(credentials)
     expires_at = _coerce_expires_at(credentials.get("expires_at"))
+    if create_only:
+        return _insert_new_credential(conn, scope, label, encrypted, token_limit, type, expires_at, priority, logger)
     with conn.cursor() as cur:
         # Refuse to write through a live refresh lease (see CredentialLeasedError). The
         # expiry comparison is DB-side — a Python-side clock would reintroduce the
@@ -88,8 +132,8 @@ def register_credential(
             """
             INSERT INTO credential
                 (scope, agent_type, type, label, credentials, token_limit,
-                 status, error_msg, expires_at)
-            VALUES (%s, %s, %s, %s, %s, %s, 'ok', NULL, %s)
+                 status, error_msg, priority, expires_at)
+            VALUES (%s, %s, %s, %s, %s, %s, 'ok', NULL, %s, %s)
             ON DUPLICATE KEY UPDATE
                 type        = VALUES(type),
                 credentials = VALUES(credentials),
@@ -107,7 +151,7 @@ def register_credential(
                 expires_at  = VALUES(expires_at),
                 updated_at  = NOW()
             """,
-            (scope, scope, type, label, encrypted, token_limit, expires_at),
+            (scope, scope, type, label, encrypted, token_limit, priority, expires_at),
         )
         was_insert = bool(cur.lastrowid)
         if was_insert:
@@ -128,6 +172,30 @@ def register_credential(
     return CredentialRecord.from_row(row)
 
 
+def _insert_new_credential(conn, scope, label, encrypted, token_limit, type, expires_at, priority, logger):
+    with conn.cursor() as cur:
+        try:
+            cur.execute(
+                """
+                INSERT INTO credential
+                    (scope, agent_type, type, label, credentials, token_limit,
+                     status, error_msg, priority, expires_at)
+                VALUES (%s, %s, %s, %s, %s, %s, 'ok', NULL, %s, %s)
+                """,
+                (scope, scope, type, label, encrypted, token_limit, priority, expires_at),
+            )
+        except pymysql.err.IntegrityError as exc:
+            if exc.args and exc.args[0] == _DUPLICATE_KEY:
+                raise CredentialLabelTakenError(scope, label) from None
+            raise
+        credential_id = cur.lastrowid
+        cur.execute("SELECT * FROM credential WHERE id = %s", (credential_id,))
+        row = cur.fetchone()
+    if logger:
+        logger.info(f"Registered credential: id={credential_id} label={label} type={type}")
+    return CredentialRecord.from_row(row)
+
+
 def register_credential_and_dispatch(
     conn: pymysql.Connection,
     scope: str,
@@ -136,13 +204,15 @@ def register_credential_and_dispatch(
     token_limit: int = 0,
     type: str = "oauth",
     logger: logging.Logger | None = None,
+    priority: int = 0,
+    create_only: bool = False,
 ) -> CredentialRecord:
     """``register_credential``, commit, then dispatch ``credential_register_after``.
 
     The one path for every caller that registers a credential (EVT-2): ``credential:register``
     and the panel re-login worker. A write the caller made on ``conn`` before this call
-    commits with the credential. On ``CredentialLeasedError`` it rolls back (that write too)
-    and raises.
+    commits with the credential. On ``CredentialLeasedError`` or ``CredentialLabelTakenError`` it
+    rolls back (that write too) and raises.
     """
     from ..event_manager import get_event_manager
     from ..events import CredentialRegisteredEvent
@@ -151,8 +221,9 @@ def register_credential_and_dispatch(
         credential = register_credential(
             conn, scope=scope, label=label, credentials=credentials,
             token_limit=token_limit, type=type, logger=logger,
+            priority=priority, create_only=create_only,
         )
-    except CredentialLeasedError:
+    except (CredentialLeasedError, CredentialLabelTakenError):
         conn.rollback()
         raise
     conn.commit()
@@ -585,10 +656,11 @@ def set_credential_priority(
     logger: logging.Logger | None = None,
 ) -> bool:
     """Set the selection priority for a token. Lower wins (default 0)."""
+    priority = validate_priority(priority)
     with conn.cursor() as cur:
         cur.execute(
             "UPDATE credential SET priority = %s, updated_at = NOW() WHERE id = %s",
-            (int(priority), int(credential_id)),
+            (priority, int(credential_id)),
         )
         found = cur.rowcount > 0
     if logger:

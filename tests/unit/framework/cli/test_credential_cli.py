@@ -280,6 +280,19 @@ class TestSetPriorityCommand:
              pytest.raises(SystemExit):
             CredentialSetPriorityCommand().execute(args)
 
+    def test_set_priority_out_of_range_exits_1_with_range(self, capsys):
+        from agento.framework.cli.credential import CredentialSetPriorityCommand
+        args = argparse.Namespace(credential_id=1, priority=1001)
+        with patch("agento.framework.cli.credential._load_framework_config",
+                   return_value=(MagicMock(), MagicMock(), MagicMock())), \
+             patch("agento.framework.cli.credential.get_connection_or_exit",
+                   return_value=MagicMock()), \
+             pytest.raises(SystemExit) as exc:
+            CredentialSetPriorityCommand().execute(args)
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "0" in err and "1000" in err
+
     def test_set_priority_configure_accepts_int_args(self):
         from agento.framework.cli.credential import CredentialSetPriorityCommand
         parser = argparse.ArgumentParser()
@@ -685,7 +698,7 @@ class TestCredentialRegisterWarnsOnDuplicateAccount:
                    return_value=MagicMock()), \
              patch("agento.framework.cli.credential._resolve_credentials",
                    return_value=(incoming, "oauth")), \
-             patch("agento.framework.agent_manager.list_credentials",
+             patch("agento.framework.agent_manager.credential_store.list_credentials",
                    return_value=existing), \
              patch("agento.framework.agent_manager.credential_store.register_credential",
                    return_value=self._claude_row(9, label, incoming_email)), \
