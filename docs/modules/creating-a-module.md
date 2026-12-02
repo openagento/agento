@@ -5,9 +5,8 @@ Step-by-step guide to add a new system integration to Agento.
 ## 1. Create the Module
 
 ```bash
-bin/agento module:add my-crm \
+bin/agento make:module my-crm \
   --description="My CRM system" \
-  --repo=git@github.com:org/my-crm.git \
   --tool mysql:mysql_crm_prod:"CRM Production MySQL (read-only)" \
   --tool mysql:mysql_crm_staging:"CRM Staging MySQL"
 ```

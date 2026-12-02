@@ -23,7 +23,7 @@ agento install                       # Interactive wizard — scaffolds, starts,
 ## Add Your First Module
 
 ```bash
-agento module:add my-ecommerce \
+agento make:module my-ecommerce \
   --description="My e-commerce platform" \
   --tool mysql:mysql_ecom_prod:"Production MySQL (read-only)"
 ```
