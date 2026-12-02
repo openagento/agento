@@ -559,7 +559,7 @@ class InstallCommand:
 
         print()
         print(f"{cyan('Next steps:')}")
-        print("  agento module:add <name>      Add your first module")
+        print("  agento make:module <name>      Add your first module")
         print("  agento credential:register <scope> <label>   Register an agent credential")
         print("  agento logs                    View container logs")
         print()

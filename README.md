@@ -147,7 +147,7 @@ Keyboard-first with full mouse support. See [Admin TUI docs](docs/cli/admin.md) 
 ## Creating Your First Module
 
 ```bash
-agento module:add my-app \
+agento make:module my-app \
   --description="My application module" \
   --tool mysql:mysql_prod:"Production database (read-only)"
 ```
