@@ -20,7 +20,7 @@ from .conftest import TOKEN, panel_headers, sign_in_as
 ADMIN = accounts.User(id=1, username="root", role="admin", is_active=True)
 USER = accounts.User(id=2, username="alice", role="user", is_active=True)
 SUPPORT_USER = accounts.User(id=3, username="sam", role="support", is_active=True)
-ADMIN_ACTOR = (ADMIN.id, "admin")
+ADMIN_ACTOR = (ADMIN.id, "admin", "sid")  # the session of the request (conftest a_session)
 COOKIES = {"__Host-agento-session": TOKEN}
 
 
@@ -111,7 +111,12 @@ def test_admin_user_management(web, monkeypatch):
     assert _call(web, "PATCH", "/api/admin/users/9", {"role": "admin", "password": "x" * 12}).status_code == 200
     assert update.call_count == 1  # every field in one service call: one transaction
     assert update.call_args.kwargs == {"role": "admin", "active": None, "password": "x" * 12, "actor": ADMIN_ACTOR}
-    assert [u["username"] for u in _call(web, "GET", "/api/admin/users").json()] == ["root", "bob"]
+    from agento.framework.access import account_flows
+
+    monkeypatch.setattr(account_flows, "reset_flags", lambda conn, users: {ADMIN.id: True})
+    listed = _call(web, "GET", "/api/admin/users").json()
+    assert [u["username"] for u in listed] == ["root", "bob"]
+    assert [u["can_reset"] for u in listed] == [True, False]  # the server's answer; an unknown id is False
 
 
 def test_admin_write_refused_by_the_service_is_403(web, monkeypatch):
@@ -637,7 +642,7 @@ def test_config_fields_never_carry_a_secret_value(web, monkeypatch):
     assert "would-be-ciphertext" not in str(body)
     assert body[0] == {"path": "jira/jira_token", "label": "L", "description": "", "type": "obscure",
                        "source": "db", "editable": True, "allowed_scopes": ["default", "workspace", "agent_view"],
-                       "options": None, "tester": "", "max_length": None, "secret": True, "is_set": True}
+                       "options": None, "tester": "", "max_length": None, "secret": True, "is_set": True, "operator_only": False}
     assert body[1]["value"] == "https://example.atlassian.net" and body[1]["secret"] is False
     assert (body[1]["tester"], body[1]["max_length"], body[1]["description"]) == ("http", 200, "Host")
 
@@ -668,7 +673,7 @@ def test_delete_config(web, monkeypatch):
     assert _call(web, "DELETE", "/api/admin/config",
                  {"path": "jira/jira_host", "scope": "agent_view", "scope_id": 3}).status_code == 204
     assert check.call_args.args[1] == "jira/jira_host"
-    assert delete.call_args.args[1:] == ("jira/jira_host", "agent_view", 3)
+    assert delete.call_args.args[1:] == ("jira/jira_host", "agent_view", 3) and delete.call_args.kwargs == {"actor": ADMIN_ACTOR}
     delete.return_value = False
     assert _call(web, "DELETE", "/api/admin/config", {"path": "jira/jira_host"}).status_code == 404
 
@@ -1028,3 +1033,15 @@ def test_the_register_leaves_do_not_cross(web, monkeypatch):
     _creator(monkeypatch, "admin.credentials.edit")
     assert _call(web, "POST", "/api/admin/credentials", GOOD).status_code == 403
     assert _call(web, "GET", "/api/admin/credential-scopes").status_code == 403
+
+
+@pytest.mark.parametrize("path", ["app_monitor/alerts/smtp_tls", "app_monitor/alerts/smtp_host", "core/smtp_host"])
+def test_the_panel_neither_sets_nor_deletes_an_operator_only_relay_field(web, monkeypatch, path):
+    """SEC-7/SEC-9: turning the TLS opt-out off, or moving the relay, is the operator's, on the real manifests."""
+    sign_in_as(monkeypatch, ADMIN)
+    monkeypatch.setattr(admin_api, "_scope_exists", lambda conn, scope, scope_id: True)
+    monkeypatch.setattr(data, "delete_config_override", MagicMock(side_effect=AssertionError("no delete")))
+    monkeypatch.setattr(config_write, "write_config", MagicMock(side_effect=AssertionError("no write")))
+    for method, body in (("DELETE", {"path": path}), ("PUT", {"path": path, "value": "0"})):
+        r = _call(web, method, "/api/admin/config", body)
+        assert r.status_code == 400 and r.json()["code"] == "CONFIG_USE_CLI", (method, path)

@@ -42,9 +42,6 @@ from agento.framework.toolbox_capability import KIND_MCP_JOB
 from agento.modules.app_monitor.src import observers as obs
 from agento.modules.app_monitor.src.constants import (
     CFG_ALERT_EMAIL_TO,
-    CFG_ALERT_SMTP_FROM,
-    CFG_ALERT_SMTP_HOST,
-    CFG_ALERT_SMTP_PORT,
     CFG_ALERT_SMTP_TLS,
     CFG_SEND_ALERT_ON_MCP_ISSUES,
 )
@@ -198,9 +195,9 @@ def _patch_app_monitor(monkeypatch, *, alert_flag: bool, smtp_host: str = "smtp.
     monkeypatch.setattr(obs, "_config", lambda: {
         CFG_SEND_ALERT_ON_MCP_ISSUES: alert_flag,
         CFG_ALERT_EMAIL_TO: "ops@example.com",
-        CFG_ALERT_SMTP_HOST: smtp_host,
-        CFG_ALERT_SMTP_FROM: "agento@example.com",
-        CFG_ALERT_SMTP_PORT: 587,
+        "alerts/smtp_host": smtp_host,
+        "alerts/smtp_from": "agento@example.com",
+        "alerts/smtp_port": 587,
         CFG_ALERT_SMTP_TLS: False,
     })
     sender = MagicMock()

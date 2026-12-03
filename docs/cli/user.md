@@ -11,15 +11,21 @@ no actor check.
 | `user:set-role <username> <role>` | Change the role. Ends every session and launch of that user. |
 | `user:deactivate <username>` | Stop the user from signing in. Ends every session and launch of that user. |
 | `user:activate <username>` | Let the user sign in again. |
-| `user:password <username>` | Set a new password. Ends every session of that user. |
+| `user:password <username>` | Set a new password. Ends every session and miniapp launch of that user and every open reset or invite link. |
+| `user:rename <old> <new>` | Change the login. The new login is one e-mail address. Ends every session and miniapp launch of that user and every open reset or invite link. |
 
-Shortcuts: `us:cr`, `us:li`, `us:sr`, `us:de`, `us:ac`, `us:pa`.
+Shortcuts: `us:cr`, `us:li`, `us:sr`, `us:de`, `us:ac`, `us:pa`, `us:re`.
 
-A username matches `^[a-z0-9][a-z0-9._-]{0,63}$`. A password has 12 to 1024 characters. A role is
+A username is lower case and matches `^[a-z0-9][a-z0-9._@+-]{0,190}$`: an e-mail address, or an older plain
+name such as `admin`. An older name can sign in and change its password, but it has no password reset and no
+invitation until `user:rename` gives it an e-mail address.
+
+`user:set-role` and `user:deactivate` refuse to remove the last active administrator who has a password
+(`LAST_ADMIN`). A password has 12 to 1024 characters. A role is
 any code in the `role` table (`role:list`, [role.md](role.md)); an unknown code is refused.
 
 A new user gets the instance language of the panel (`admin/locale/language`) as the account
-language. The user changes it in the profile dialog of the panel (the user name in the header); there is no CLI command for it
+language. The user changes it on the profile page of the panel (the user name in the header); there is no CLI command for it
 ([i18n.md](../development/i18n.md#languages)).
 
 ## Passwords never come from argv

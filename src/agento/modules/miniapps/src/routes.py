@@ -144,7 +144,8 @@ def _launch(req: Request, *, preview: bool) -> Response:
     def go() -> Response:
         authorize()
         try:
-            launch, exchange_code = activation.launch(req.conn, user, code, *scope, preview, authorize=authorize)
+            launch, exchange_code = activation.launch(req.conn, user, code, *scope, preview, authorize=authorize,
+                                                   session_id=req.session.id)
         except launches.AccessConfigError:
             return error(503, "launches are not configured", code="LAUNCH_NOT_CONFIGURED")
         except accounts.AccessError:

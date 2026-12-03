@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 from argparse import Namespace
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -60,8 +59,7 @@ def stored(conn) -> dict[str, str | None]:
 
 
 def request(conn, user: accounts.User, body=None) -> api.Request:
-    session = sessions.Session(id="sid", user=user,
-                               expires_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=1))
+    session, _ = sessions.create_session(conn, user)  # a real row: a write rechecks that its session is live
     return api.Request(method="POST", path="/", headers={}, body=b"", cookies={}, origins=None, conn=conn,
                        session=session, session_token="token", json=body)
 

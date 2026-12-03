@@ -308,9 +308,9 @@ namespace and language: `src/agento/framework/i18n/ui/<tag>.json` (the `@agento/
   It knows a family of keys from the call that builds them (``lookup("ui", `job.status.${status}`)``).
 - **Nothing is keyed on the language.** `SessionI18n` (`panel/src/I18n.tsx`) gives the catalog that
   `catalogStore.ts` holds. A language change (`switchLanguage`) re-renders the
-  screens and remounts none, so a draft and a stream stay. The profile settings are a dialog
-  (`panel/src/ProfileDialog.tsx`) that the user name in the header opens over the current screen:
-  there is no profile route, so the change needs no navigation. The store keeps the newest whole
+  screens and remounts none, so a draft and a stream stay. The profile settings are a page
+  (`panel/src/routes/Profile.tsx`, route `/profile`, opened by the user name in the header and by the
+  nav item): a language card and a password card. The store keeps the newest whole
   catalog of each language for the session. `switchLanguage` gets the catalog first and saves
   second: for a language it already holds it asks only if the version changed (`If-None-Match`,
   304 with no body). The save sends the version of that catalog in `If-Match` (`apiFetch`
@@ -319,12 +319,12 @@ namespace and language: `src/agento/framework/i18n/ui/<tag>.json` (the `@agento/
   stores nothing: the store drops its copy, reads again and saves again, once; a second refusal
   is a failed change (`panel:error.CATALOG_CHANGED`). After a save the store shows its catalog
   only when the answer names the same language and version; if not, it shows the language of the
-  answer. A save that worked closes the dialog and shows one message in the new language; a
-  sign-out removes the messages of the session. A failed read or a refused save changes nothing, and the dialog shows the
+  answer. A save that worked shows one message in the new language; a
+  sign-out removes the messages of the session. A failed read or a refused save changes nothing, and the page shows the
   error with Save enabled. Only one change runs at a time, and its state (`getLanguageSwitch()`:
-  the `pending` language, or the change that `failed`) is in the store, not in the form: a dialog
-  that closes and opens again during a save shows the pending language with Save disabled, and a
-  failure that came while it was closed shows when it opens (the next close forgets it). The end
+  the `pending` language, or the change that `failed`) is in the store, not in the form: a visit to
+  another screen and back during a save shows the pending language with Save disabled, and a
+  failure that came while the page was away shows when it opens again (leaving the page forgets it). The end
   of the session drops every copy and the shown catalog; a read or a change
   that an ended session started changes nothing. This holds by construction. The store has one
   object per session (`current`, with the copies), and the end of the session puts a new one in
@@ -362,11 +362,21 @@ namespace and language: `src/agento/framework/i18n/ui/<tag>.json` (the `@agento/
   field in a `key` (UI-6).
 - **Every routed screen names the tab**, also in its error state and when its module is off:
   `PageHeader` with a text title does it, any other state calls `useDocumentTitle`. Do not put the language in a `key`.
+- **Mailed links (SEC-10 exception, DECISIONS.md).** `/reset` and `/invite` are public routes beside
+  `/login`. Their router loader (`panel/src/fragmentToken.ts`) reads the token from the URL fragment into
+  memory and clears the fragment with `history.replaceState` on load, before any form shows. The token goes
+  only in a POST body (`confirmPasswordReset`, `acceptInvitation` in `@agento/api`, which send without a
+  CSRF token because no session exists). No token on `/invite`, or a `TOKEN_INVALID` answer, shows
+  "this link is not valid" with the way back to sign in. "Forgot password" shows on `/login` only when
+  the bootstrap answer has `can_reset: true`. Every `login.*` key is served before a session
+  (`LOGIN_KEYS` in `framework/i18n/__init__.py` is derived from the English panel catalog), so a new public text is a `login.*` message in the panel catalogs (`en` source, `pl`); there is no second list to edit. Tests:
+  `panel/src/publicPages.test.tsx`.
 - **No English first.** `requireSession` awaits `ensureCatalog` before the first screen, and
-  `Login` waits for `GET /api/panel/bootstrap`. Each read has a 2 s deadline; a failure shows the
+  the public screens (`Login`, `Reset`, `Invite`, through `PublicScreen` in `routes/Public.tsx`) wait for
+  `GET /api/panel/bootstrap`, which also says `can_reset`. Each read has a 2 s deadline; a failure shows the
   bundled English.
 - **The catalog store holds the session's catalog only**, or the bundled English when there is
-  no session. The sign-in texts are public and belong to the `Login` route: it keeps them in its
+  no session. The sign-in texts are public (the `login.*` keys, also those of `/reset` and `/invite`) and belong to the public screens: `PublicScreen` keeps them in its
   own state and gives them to its own `I18nProvider`, and names its language with
   `useScreenLanguage` (`I18n.tsx`, the one writer of `html lang`). So a signed-in user who opens `/login` and
   goes back finds the account's language as it was. The store exports no function that takes a
@@ -607,17 +617,19 @@ devDependencies only, so none of them reaches the panel bundle. To use a pattern
 | A sign-in during a pending logout is sent after the logout answer or failure; the new session cookie is the last one written; a logout with no answer is aborted at its deadline; a logout ends the tab's session only on a 2xx or a 401 | `packages/api/src/lateAnswers.test.ts` |
 | A failed sign-out shows its text and stays on the page; the next one leaves | `panel/src/Shell.test.tsx` |
 | A language save with no answer keeps the change pending; no second save starts | `panel/src/catalogStore.test.ts` |
-| The profile dialog: a language change keeps state with no remount and no title change, a failed save changes nothing, focus returns to the header button | `panel/src/ProfileDialog.test.tsx` |
-| A language change from the header keeps the route, the draft and the one stream of an open conversation, and translates a failed attachment (real router) | `panel/src/languageSwitch.test.tsx` |
+| The profile page: a language change shows at once and saves once, a failed save changes nothing; the password form, with its refusals | `panel/src/routes/Profile.test.tsx` |
+| A language change on the profile page, from a conversation, shows the page in the new language and the conversation too on return (real router) | `panel/src/languageSwitch.test.tsx` |
+| `/reset` and `/invite` clear the fragment on load and send the token in the body only; the Login "forgot" link follows `can_reset`; a dead link shows "not valid" | `panel/src/publicPages.test.tsx` |
+| The Users screen: invite (no password), status from `invite_status` and `is_active`, row actions with titles, the 30 s refetch, set role of many with a result for each id | `panel/src/routes/Users.test.tsx` |
 | No number is written as JSX text without a locale formatter | `numbers.test.ts` |
 | No text of `t`, `lookup`, `errorText` or a formatter goes into state or is made in a late callback | `storedTexts.test.ts` |
-| One language change at a time; a dialog that opens again during a save shows it as pending; a failure that came while it was closed | `panel/src/catalogStore.test.ts`, `panel/src/ProfileDialog.test.tsx` |
+| One language change at a time; a page that opens again during a save shows it as pending; a failure that came while it was away | `panel/src/catalogStore.test.ts`, `panel/src/routes/Profile.test.tsx` |
 | The fixed time-zone option in Polish with the IANA names as they are; the English source equals the Python label | `panel/src/routes/admin/Config.test.tsx`, `tests/unit/framework/harness/test_options_source.py` |
 | A next run of a schedule is the server's wall time, written the Polish way, also for a zone the browser does not know; a display zone the browser does not know is written in UTC and named | `modules/scheduler/panel/scheduler.test.tsx`, `packages/ui/src/components/Timestamp.test.tsx` |
 | The end of a session at each microtask after each answer of `ensureCatalog` and `switchLanguage` (the 409 retry too) leaves no copy, no shown whole catalog and no further request; an operation reaches the store's state and the requests only through `live(…)`; of two shows the one that started last wins | `panel/src/catalogStore.interleaving.test.ts`, `panel/src/catalogStore.test.ts` (real `apiFetch`) |
 | No function of `@agento/api` writes module state after an `await` with no session check between; `boot`, `saveLocale`, `logout` and `openLaunch` with the session ended at each microtask after the answer | `packages/api/src/lateAnswers.test.ts` |
 | A refusal with a `reason` shows the text of the reason with its params; the scheduler form says why an attachment was refused | `packages/api/src/errorText.test.tsx`, `modules/scheduler/panel/scheduler.test.tsx` |
-| A catalog that changed between the read and the save: one re-read, then a failed change with no session change; an answer in another language | `panel/src/catalogStore.test.ts`, `panel/src/ProfileDialog.test.tsx` |
+| A catalog that changed between the read and the save: one re-read, then a failed change with no session change; an answer in another language | `panel/src/catalogStore.test.ts`, `panel/src/routes/Profile.test.tsx` |
 | Every route sets the tab title, also with every read failed and with its module off | `panel/src/titles.test.tsx` |
 | A cold load shows the first screen in the stored language | `panel/src/coldLoad.test.tsx` |
 | Polish holds every English key with equal parameters, plural forms match the language, every literal key exists, no English key is unused, each descriptor `nav` and `jobLink` has a translation | `catalog.test.ts` |

@@ -137,7 +137,7 @@ def revoke(conn, user: accounts.User, code: str, view_id: int) -> bool:
 
 
 def launch(conn, user: accounts.User, code: str, workspace_id: int, view_id: int,
-           preview: bool, *, authorize=None) -> tuple[launches.Launch, str]:
+           preview: bool, *, authorize=None, session_id: str | None = None) -> tuple[launches.Launch, str]:
     """A preview launches ``current`` with no actions; else the approved version with its actions.
 
     ``authorize`` re-checks the per-app rights inside the launch's transaction, under the
@@ -169,7 +169,7 @@ def launch(conn, user: accounts.User, code: str, workspace_id: int, view_id: int
             actions = json.loads(actions) if isinstance(actions, (str, bytes)) else actions
         return launches.create_launch(conn, user, workspace_id=workspace_id, agent_view_id=view_id,
                                       artifact_code=code, version_id=version, allowed_actions=actions,
-                                      authorize=authorize)
+                                      authorize=authorize, session_id=session_id)
 
 
 def catalogue(conn, user: accounts.User) -> list[dict]:

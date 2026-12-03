@@ -11,11 +11,6 @@ from __future__ import annotations
 CFG_SEND_ALERT_ON_MCP_ISSUES = "send_alert_on_mcp_issues"
 
 CFG_ALERT_EMAIL_TO       = "alerts/email_to"
-CFG_ALERT_SMTP_HOST      = "alerts/smtp_host"
-CFG_ALERT_SMTP_PORT      = "alerts/smtp_port"
-CFG_ALERT_SMTP_USER      = "alerts/smtp_user"
-CFG_ALERT_SMTP_PASSWORD  = "alerts/smtp_password"
-CFG_ALERT_SMTP_FROM      = "alerts/smtp_from"
 CFG_ALERT_SMTP_TLS       = "alerts/smtp_tls"
 
 # --- MCP init status vocabulary (the CLI's own words, an open string on the wire) ---

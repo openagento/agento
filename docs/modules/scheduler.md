@@ -17,7 +17,10 @@ tools are gone. The rows stay in the database.
   `model` pins, `enabled`.
 - **Owner:** a user (`owner_user_id`) or an agent_view (`owner_agent_view_id`). A user owner runs
   as that user: each job has the requester `user:<id>` with trust `account`. The tick fires a row
-  only while its user owner is active and reaches the target view.
+  only while its user owner is active and reaches the target view. A pending invitee (invited, no
+  password yet) is not a valid owner or share member: `PUT …/members` and the owner change refuse it
+  with `no_user`, because revoking that invitation would delete the schedule (SEC-7). The revoke of an
+  invitation is itself refused (`ACCOUNT_IN_USE`) while a schedule refers to the account.
 - **Target view:** set at create and fixed after. The thread, and so the conversation, is keyed
   by the view. To run the task in another view, delete the schedule and create it again.
 - **Conversation:** each schedule has one thread, `schedule:<id>` in the target view, and so one

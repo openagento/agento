@@ -95,11 +95,17 @@ The `core` module provides these framework-level config paths:
 | `core/client_connection_pool_max_per_tool` | integer | `10` | Maximum client connections in one MySQL/MSSQL tool pool |
 | `core/server_concurrency_budget` | integer | `10` | Process-wide maximum active SQL operations per adapter/host/port; default scope only |
 | `core/email_whitelist` | string | — | Allowed email recipients (comma-separated) |
+| `core/smtp_host`, `core/smtp_port`, `core/smtp_user`, `core/smtp_pass`, `core/smtp_from` | string / integer | port `587` | The SMTP relay. The password is `obscure`. The other fields are `"access": "operator_only"`: the panel shows and tests them but never sets or deletes them (`config:set` does), because account mail carries tokens to this relay (`core/smtp_reply_to` is too). `email_send` (toolbox) and the backend mail sender (`framework/mail.py`) read them. `email_send` also requires STARTTLS on every port except 465 (implicit TLS) and refuses a relay that offers none (`modules/core/toolbox/email.js`). The backend sender needs verified TLS: STARTTLS (port 587) or implicit TLS (port 465), and it refuses a relay that offers none, before it logs in. |
+| `core/public_url` | string | `""` | The `https://` origin of the panel, the same as the trusted panel origin. Account mail (invite, reset) builds its links from it. Empty or not `https`: no account mail. |
 | `core/smtp_reply_to` | string | `""` | `Reply-To` of `email_send` mail. Empty: no header, replies go to the from address. A value that is not one email address makes `email_send` refuse to send. The agent cannot set it. |
 | `core/allowed_domains` | string | — | Allowed browser domains (comma-separated) |
 | `core/toolbox/url` | string | `"http://toolbox:3001"` | Toolbox base URL. Each harness's `WorkspaceAdapter` appends its transport path (`/mcp` for both Claude and Codex). Jira also reads this for REST calls. |
 
 All DB timestamps are stored in UTC. The `core/timezone` setting is for code that needs to reason in local time (e.g., idempotency key bucketing, future display). ENV override: `CONFIG__CORE__TIMEZONE`.
+
+### Legacy paths
+
+A field in `system.json` may list `legacy_paths`: older config paths of other modules that it replaces. `core/smtp_host` lists `app_monitor/alerts/smtp_host`, and so on for port, user, password and from. The backend mail sender picks **one complete relay**: if `core/smtp_host` is set, every value comes from `core/smtp_*`; if not, every value comes from the legacy paths. It never mixes the two, so a legacy password never goes to a new host. Nothing is copied or deleted, and the toolbox never reads a legacy path. **Transport policy:** account mail and the core relay always require verified TLS (`alerts/smtp_tls` is ignored). Only alerts sent through the legacy relay keep `alerts/smtp_tls`, so with `false` they can go in cleartext. `module:validate` checks the key. The legacy paths are deprecated: ROADMAP.md lists their removal.
 
 ## Only Overrides
 

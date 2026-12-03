@@ -160,3 +160,67 @@ def test_revoke_launch_is_own_only_unless_admin(conn, scopes, alice):
     assert not launches.revoke_launch(conn, carol, launch.id)
     assert launches.revoke_launch(conn, root, launch.id)
     assert not launches.revoke_launch(conn, root, launch.id)
+
+
+# --- review round 8: the request session is checked under the user lock (SEC-7) ----------------
+
+def _count(conn, user):
+    with conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) AS n FROM launch WHERE user_id = %s", (user.id,))
+        return cur.fetchone()["n"]
+
+
+def test_a_launch_needs_the_live_session_of_the_request(conn, scopes, alice):
+    from agento.framework.access import sessions
+    live, _ = sessions.create_session(conn, alice)
+    launches.create_launch(conn, alice, workspace_id=scopes["ws1"], agent_view_id=scopes["av1"],
+                           artifact_code="app", version_id=V1, session_id=live.id)
+    other = accounts.create_user(conn, "mallory", "user", PASSWORD)
+    foreign, _ = sessions.create_session(conn, other)
+    gone, _ = sessions.create_session(conn, alice)
+    sessions.revoke_session(conn, gone.id)
+    before = _count(conn, alice)
+    for bad in (foreign.id, gone.id, "no-such-session"):
+        with pytest.raises(accounts.AccessError):
+            launches.create_launch(conn, alice, workspace_id=scopes["ws1"], agent_view_id=scopes["av1"],
+                                   artifact_code="app", version_id=V1, session_id=bad)
+    assert _count(conn, alice) == before
+
+
+def test_a_launch_that_reaches_the_lock_after_a_reset_is_refused(conn, scopes, alice):
+    """The request passed authentication; a reset holds the user lock, revokes the session and commits;
+    the launch takes the lock only then, and must see the revoke."""
+    import threading
+    import time
+
+    from agento.framework.access import sessions
+
+    from .conftest import _test_connection
+    session, _ = sessions.create_session(conn, alice)
+    reset = _test_connection(autocommit=False)
+    outcome = []
+
+    def launch():
+        c = _test_connection(autocommit=True)
+        try:
+            launches.create_launch(c, alice, workspace_id=scopes["ws1"], agent_view_id=scopes["av1"],
+                                   artifact_code="app", version_id=V1, session_id=session.id)
+            outcome.append("launched")
+        except accounts.AccessError as exc:
+            outcome.append(exc.code)
+        finally:
+            c.close()
+
+    try:
+        with reset.cursor() as cur:
+            cur.execute("SELECT id FROM `user` WHERE id = %s FOR UPDATE", (alice.id,))
+            t = threading.Thread(target=launch)
+            t.start()
+            time.sleep(1)  # the launch is waiting for the user lock
+            cur.execute("UPDATE session SET revoked_at = NOW() WHERE user_id = %s", (alice.id,))
+        reset.commit()
+        t.join(20)
+    finally:
+        reset.close()
+    assert outcome == ["FORBIDDEN"]
+    assert _count(conn, alice) == 0

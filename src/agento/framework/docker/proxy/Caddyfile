@@ -51,6 +51,14 @@
 # Caddy sorts directives: request_header runs before handle, but forward_auth at site
 # level would run BEFORE request_header, and uri before forward_auth. So every
 # forward_auth sits in a route (written order kept) inside a handle.
+# The address of the browser, for web's limiter (SEC-12). strip_identity drops a caller-sent copy;
+# this sets the real one, and sends it with the static proxy secret, which only proxy and web can
+# read: web trusts the header ONLY with that secret. It proves the proxy, not any identity.
+(client_ip) {
+	header_up X-Agento-Proxy-Auth {$AGENTO_PROXY_SECRET}
+	header_up X-Agento-Client-Ip {http.request.remote.host}
+}
+
 (strip_identity) {
 	request_header -X-Agento-*
 	request_header -X-Forwarded-User
@@ -66,10 +74,14 @@
 		respond 404
 	}
 	handle /api/* {
-		reverse_proxy web:8000
+		reverse_proxy web:8000 {
+			import client_ip
+		}
 	}
 	handle /health {
-		reverse_proxy web:8000
+		reverse_proxy web:8000 {
+			import client_ip
+		}
 	}
 	# The built panel (PRD E8 §11): static files, no server-side render. Hashed assets are
 	# immutable; the shell is never cached, so a deploy is seen on the next load. A path

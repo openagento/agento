@@ -21,7 +21,8 @@ from .passwords import MAX_PASSWORD, MIN_PASSWORD, dummy_verify, hash_password, 
 BUILTIN_ROLES = ("admin", "user")
 ROLE_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,15}$")
 GRANT_KINDS = ("tool", "operation")
-USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+# A login is an e-mail address, or an older plain name. Lower case, at most 191 (the column).
+USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._@+-]{0,190}$")
 _GRANT_LOCK = "agento.role_grant"
 MAX_GRANT_NAMES = 1000
 _ER_ROW_IS_REFERENCED, _ER_NO_REFERENCED_ROW = 1451, 1452
@@ -44,6 +45,8 @@ class User:
     role: str
     is_active: bool
     ui_locale: str | None = None
+    # "none" | "open" | "expired": only a pending account made by an invitation has another value.
+    invite_status: str = "none"
 
 
 class AccessError(ValueError):
@@ -59,25 +62,45 @@ _USER_COLUMNS = "id, username, role, is_active, ui_locale"
 
 def _user(row: dict) -> User:
     return User(id=row["id"], username=row["username"], role=row["role"], is_active=bool(row["is_active"]),
-                ui_locale=row["ui_locale"])
+                ui_locale=row["ui_locale"], invite_status=row.get("invite_status", "none"))
 
 
 def _lock_users(cur, where: str, params: tuple) -> dict[int, dict]:
     cur.execute(
-        f"SELECT id, role, is_active FROM `user` WHERE {where} ORDER BY id FOR UPDATE", params,
+        "SELECT id, role, is_active, password_hash IS NOT NULL AS has_password,"
+        f" invited_at IS NOT NULL AS invited FROM `user` WHERE {where} ORDER BY id FOR UPDATE", params,
     )
     return {r["id"]: r for r in cur.fetchall()}
 
 
-Actor = tuple[int, str]
+# (user id, role, session id): what the route check authorized. A caller with no session (a test, the CLI)
+# may leave the session id out; a panel request never does.
+Actor = tuple[int, str] | tuple[int, str, str]
 
 
-def _check_actor(locked: dict[int, dict], actor: Actor | None) -> None:
-    """The actor's locked row is still active and still has the role the route check saw."""
+def require_live_session(cur, user_id: int, session_id: str) -> None:
+    """The request's session still belongs to the account, is unexpired and unrevoked. A locking
+    read: this transaction may hold an older snapshot, and a revoke committed since must be seen
+    (SEC-7). The one check for actor writes and for a launch."""
+    cur.execute("SELECT 1 FROM session WHERE id = %s AND user_id = %s AND revoked_at IS NULL"
+                " AND expires_at > NOW() FOR SHARE", (session_id, user_id))
+    if not cur.fetchone():
+        raise AccessError("not allowed", code="FORBIDDEN")
+
+
+def _check_actor(cur, locked: dict[int, dict], actor: Actor | None, leaf: str) -> None:
+    """The actor's locked row is still active and still has the role the route check saw, the
+    session of the request is still live, and the role still holds ``leaf``, the panel leaf the
+    route was authorized by. A request that passed the listener before a password reset revoked its
+    session, or before a grant was removed, cannot write (SEC-7). Every actor write names its leaf."""
     if actor is None:
         return
     row = locked.get(actor[0])
     if not row or row["role"] != actor[1] or not row["is_active"]:
+        raise AccessError("not allowed", code="FORBIDDEN")
+    if len(actor) == 3:
+        require_live_session(cur, actor[0], actor[2])
+    if not _holds(cur, actor[1], leaf):
         raise AccessError("not allowed", code="FORBIDDEN")
 
 
@@ -87,13 +110,95 @@ def _admin_only(actor: Actor | None) -> None:
         raise AccessError("not allowed", code="FORBIDDEN")
 
 
-def _lock_actor_and(cur, actor: Actor | None, *user_ids: int) -> dict[int, dict]:
+# Tables that hold a role without conveying access by themselves: the account that has it, and its grants.
+_ROLE_HOLDERS = {"user", "role_grant"}
+
+
+def _role_conveys_only_leaves(cur, role: str, held: set[str]) -> bool:
+    """True when the role conveys nothing but panel leaves inside ``held``. A role conveys access by
+    (1) a ``role_grant`` row: a panel leaf, or a tool or operation grant on a workspace or agent_view,
+    and (2) any other table with a foreign key to ``role.code``, e.g. a miniapp membership by role.
+    The rule is strict on purpose: one scoped grant or one reference makes the role admin-only to
+    assign, because "everything the role conveys" cannot be computed from here (SEC-7)."""
+    cur.execute("SELECT code FROM role WHERE code = %s FOR UPDATE", (role,))  # grants and members wait for us
+    # Locking reads from here: this transaction may hold an older snapshot (the actor check read the
+    # session), and a plain SELECT would miss a grant or a membership committed since (SEC-7).
+    cur.execute("SELECT grant_kind, name, workspace_id, agent_view_id FROM role_grant WHERE role = %s FOR SHARE",
+                (role,))
+    for g in cur.fetchall():
+        if g["grant_kind"] != "operation" or g["workspace_id"] is not None or g["agent_view_id"] is not None \
+                or g["name"] not in held:
+            return False
+    cur.execute("SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.KEY_COLUMN_USAGE"
+                " WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME = 'role'"
+                " AND REFERENCED_COLUMN_NAME = 'code'")
+    for ref in cur.fetchall():
+        if ref["t"] not in _ROLE_HOLDERS:
+            cur.execute(f"SELECT 1 FROM `{ref['t']}` WHERE `{ref['c']}` = %s LIMIT 1 FOR SHARE", (role,))
+            if cur.fetchone():
+                return False
+    return True
+
+
+def _can_assign(cur, actor: Actor | None, role: str) -> bool:
+    """May the actor give ``role``? Admin may give any role. Anyone else may give only a role that
+    conveys nothing but panel leaves the actor holds itself, and never ``admin``. The one decision for
+    invite, create, update and bulk role (SEC-7, CLS-1)."""
+    if actor is None or actor[1] == "admin":
+        return True
+    if role == "admin":
+        return False
+    return _role_conveys_only_leaves(cur, role, _held(cur, actor[1], lock=True, registered=False))
+
+
+def _require_assign(cur, actor: Actor | None, role: str) -> None:
+    if not _can_assign(cur, actor, role):
+        raise AccessError("not allowed", code="FORBIDDEN")
+
+
+def _holds(cur, role: str, leaf: str) -> bool:
+    """Does the role hold the panel leaf now? Admin holds every leaf of an enabled module."""
+    return leaf in (acl.registry().resources if role == "admin" else _held(cur, role, lock=True))
+
+
+def _lock_actor_and(cur, actor: Actor | None, *user_ids: int, leaf: str, admins: bool = False) -> dict[int, dict]:
+    """Lock the actor and the targets in one statement, ascending id. ``admins=True`` adds every
+    admin row to the same statement, so the last-admin count is read under the locks and two
+    writers lock in one order (no deadlock)."""
     ids = sorted({i for i in (actor and actor[0], *user_ids) if i is not None})
-    if not ids:
+    if not ids and not admins:
         return {}
-    locked = _lock_users(cur, "id IN (" + ",".join(["%s"] * len(ids)) + ")", tuple(ids))
-    _check_actor(locked, actor)
+    where = "id IN (" + ",".join(["%s"] * len(ids)) + ")" if ids else "0"
+    if admins:
+        where += " OR role = 'admin'"
+    locked = _lock_users(cur, where, tuple(ids))
+    _check_actor(cur, locked, actor, leaf)
     return locked
+
+
+def _usable_admins(locked: dict[int, dict]) -> set[int]:
+    """Admins that can sign in now: active, with a password. A pending admin does not count."""
+    return {i for i, r in locked.items() if r["role"] == "admin" and r["is_active"] and r["has_password"]}
+
+
+def _ensure_admin_remains(locked: dict[int, dict], leaving: set[int]) -> None:
+    """Refuse a change that takes the last usable admin away. ``locked`` comes from
+    ``_lock_actor_and(..., admins=True)``. Used by role change, deactivation, bulk role and the CLI."""
+    usable = _usable_admins(locked)
+    if usable & leaving and not usable - leaving:
+        raise AccessError("the last administrator cannot be removed", code="LAST_ADMIN")
+
+
+def _delete_tokens(cur, user_id: int) -> None:
+    """Every outstanding reset or invite token of the account dies (password change, rename, deactivation)."""
+    cur.execute("DELETE FROM account_token WHERE user_id = %s AND used_at IS NULL", (user_id,))
+
+
+def _write_password(cur, user_id: int, password_hash: str) -> None:
+    """The one place a password hash is written: it also ends every outstanding reset or invite token.
+    The caller keeps its own session policy and its own commit."""
+    cur.execute("UPDATE `user` SET password_hash = %s WHERE id = %s", (password_hash, user_id))
+    _delete_tokens(cur, user_id)
 
 
 def _in_transaction(conn, work):
@@ -118,7 +223,7 @@ def _revoke_launches(cur, user_id: int) -> None:
 
 def _check_username(username: str) -> None:
     if not isinstance(username, str) or not USERNAME_RE.fullmatch(username):
-        raise AccessError("username must match ^[a-z0-9][a-z0-9._-]{0,63}$", code="USERNAME_INVALID")
+        raise AccessError(f"username must match {USERNAME_RE.pattern}", code="USERNAME_INVALID")
 
 
 def _check_role(cur, role: str) -> None:
@@ -144,10 +249,9 @@ def create_user(conn, username: str, role: str, password: str | None, *, actor: 
     ui_locale = i18n.account_language(conn)
 
     def work(cur):
-        _lock_actor_and(cur, actor)
+        _lock_actor_and(cur, actor, leaf="admin.users.create")
         _check_role(cur, role)
-        if role == "admin":
-            _admin_only(actor)
+        _require_assign(cur, actor, role)
         try:
             cur.execute(
                 "INSERT INTO `user` (username, password_hash, role, ui_locale) VALUES (%s, %s, %s, %s)",
@@ -199,9 +303,24 @@ def authenticate_in(cur, username: str, password: str, *, lock: bool = False) ->
     return _user(row)
 
 
+# An account is invited while it has the provenance and no password. "open" needs a live invite
+# token and an active account (deactivation deletes the tokens); else "expired".
+_INVITE_STATUS = (
+    "CASE WHEN invited_at IS NULL OR password_hash IS NOT NULL THEN 'none'"
+    " WHEN is_active = 1 AND EXISTS (SELECT 1 FROM account_token t WHERE t.user_id = u.id"
+    " AND t.kind = 'invite' AND t.used_at IS NULL AND t.expires_at > NOW()) THEN 'open'"
+    " ELSE 'expired' END"
+)
+
+
+# An account that can act: active, and not a pending invitee (an invitation with no password yet).
+# The one predicate for a module that gives something to a user (a schedule owner, a member).
+USABLE_ACCOUNT_SQL = "is_active = 1 AND (invited_at IS NULL OR password_hash IS NOT NULL)"
+
+
 def list_users(conn) -> list[User]:
     with conn.cursor() as cur:
-        cur.execute(f"SELECT {_USER_COLUMNS} FROM `user` ORDER BY username")
+        cur.execute(f"SELECT {_USER_COLUMNS}, {_INVITE_STATUS} AS invite_status FROM `user` u ORDER BY username")
         return [_user(r) for r in cur.fetchall()]
 
 
@@ -219,10 +338,14 @@ def update_user(conn, user_id: int, *, role: str | None = None, active: bool | N
     password_hash = _hash(password) if password is not None else None
 
     def work(cur):
-        if _require_target(_lock_actor_and(cur, actor, user_id), user_id)["role"] == "admin" or role == "admin":
+        locked = _lock_actor_and(cur, actor, user_id, admins=True, leaf="admin.users.edit")
+        if _require_target(locked, user_id)["role"] == "admin":
             _admin_only(actor)
+        if (role is not None and role != "admin") or active is False:
+            _ensure_admin_remains(locked, {user_id})
         if role is not None:
             _check_role(cur, role)
+            _require_assign(cur, actor, role)
             try:
                 cur.execute("UPDATE `user` SET role = %s WHERE id = %s", (role, user_id))
             except pymysql.err.IntegrityError:
@@ -230,11 +353,12 @@ def update_user(conn, user_id: int, *, role: str | None = None, active: bool | N
         if active is not None:
             cur.execute("UPDATE `user` SET is_active = %s WHERE id = %s", (1 if active else 0, user_id))
         if password_hash is not None:
-            cur.execute("UPDATE `user` SET password_hash = %s WHERE id = %s", (password_hash, user_id))
+            _write_password(cur, user_id, password_hash)
         if role is not None or active is False or password_hash is not None:
             _revoke_sessions(cur, user_id)
-        if role is not None or active is False:
-            _revoke_launches(cur, user_id)
+            _revoke_launches(cur, user_id)  # a miniapp launch is a bearer too (SEC-7)
+        if active is False:
+            _delete_tokens(cur, user_id)
 
     _in_transaction(conn, work)
 
@@ -415,9 +539,10 @@ def set_role_grants(conn, role: str, *, workspace_id: int | None = None, agent_v
 
     def work(cur):
         locked = _lock_users(cur, "role = %s OR id = %s", (role, actor and actor[0]))
-        _check_actor(locked, actor)
+        _check_actor(cur, locked, actor, "admin.roles.edit")
         _grant_lock(cur)
         _check_role(cur, role)
+        _lock_role(cur, role)  # an assignment of the role reads its grants under the same lock
         inherited: set = set()
         if agent_view_id is not None:
             cur.execute("SELECT workspace_id FROM agent_view WHERE id = %s", (agent_view_id,))
@@ -426,12 +551,12 @@ def set_role_grants(conn, role: str, *, workspace_id: int | None = None, agent_v
                 raise AccessError("agent_view not found", code="AGENT_VIEW_NOT_FOUND")
             cur.execute(
                 "SELECT grant_kind, name FROM role_grant WHERE role = %s AND workspace_id = %s"
-                " AND agent_view_id IS NULL", (role, view["workspace_id"]),
+                " AND agent_view_id IS NULL FOR UPDATE", (role, view["workspace_id"]),
             )
             inherited = {(r["grant_kind"], r["name"]) for r in cur.fetchall()}
         cur.execute(
             "SELECT id, grant_kind, name FROM role_grant WHERE role = %s"
-            " AND workspace_id <=> %s AND agent_view_id <=> %s",
+            " AND workspace_id <=> %s AND agent_view_id <=> %s FOR UPDATE",
             (role, workspace_id, agent_view_id),
         )
         current = cur.fetchall()
@@ -444,7 +569,7 @@ def set_role_grants(conn, role: str, *, workspace_id: int | None = None, agent_v
         add = sorted(want - have - inherited)
         # Under the grant lock, so the actor's own leaves cannot change while this checks them.
         if is_global and actor is not None and actor[1] != "admin" and \
-                ({n for _k, n in add} | {r["name"] for r in dropped}) - _held(cur, actor[1]):
+                ({n for _k, n in add} | {r["name"] for r in dropped}) - _held(cur, actor[1], lock=True):
             raise AccessError("not allowed", code="FORBIDDEN")
         if drop:
             cur.execute("DELETE FROM role_grant WHERE id IN (" + ",".join(["%s"] * len(drop)) + ")", drop)
@@ -515,7 +640,7 @@ def create_role(conn, code: str, label: str, *, actor: Actor | None = None) -> d
     label = _check_label(label)
 
     def work(cur):
-        _lock_actor_and(cur, actor)
+        _lock_actor_and(cur, actor, leaf="admin.roles.create")
         try:
             cur.execute("INSERT INTO role (code, label) VALUES (%s, %s)", (code, label))
         except pymysql.err.IntegrityError as exc:
@@ -539,7 +664,7 @@ def rename_role(conn, code: str, label: str, *, actor: Actor | None = None) -> N
     label = _check_label(label)
 
     def work(cur):
-        _lock_actor_and(cur, actor)
+        _lock_actor_and(cur, actor, leaf="admin.roles.edit")
         _lock_role(cur, code)
         try:
             cur.execute("UPDATE role SET label = %s WHERE code = %s", (label, code))
@@ -561,7 +686,7 @@ def delete_role(conn, code: str, *, actor: Actor | None = None) -> None:
         raise AccessError("a built-in role cannot be deleted", code="ROLE_BUILTIN")
 
     def work(cur):
-        _lock_actor_and(cur, actor)
+        _lock_actor_and(cur, actor, leaf="admin.roles.delete")
         _lock_role(cur, code)
         cur.execute("SELECT COUNT(*) AS n FROM `user` WHERE role = %s", (code,))
         if n := cur.fetchone()["n"]:
@@ -666,12 +791,15 @@ def scope_is_active(conn, agent_view_id: int | None) -> bool:
         return cur.fetchone() is not None
 
 
-def _held(cur, role: str) -> set[str]:
+def _held(cur, role: str, *, lock: bool = False, registered: bool = True) -> set[str]:
+    """The panel leaves the role holds. ``lock``: a current read, for a decision made in a transaction
+    that may hold an older snapshot. ``registered=False`` keeps the names of leaves of disabled modules."""
     cur.execute(
         "SELECT name FROM role_grant WHERE role = %s AND grant_kind = 'operation'"
-        " AND workspace_id IS NULL AND agent_view_id IS NULL", (role,),
+        " AND workspace_id IS NULL AND agent_view_id IS NULL" + (" FOR SHARE" if lock else ""), (role,),
     )
-    return {r["name"] for r in cur.fetchall()} & acl.registry().resources
+    names = {r["name"] for r in cur.fetchall()}
+    return names & acl.registry().resources if registered else names
 
 
 def held_admin(conn, role: str) -> list[str]:

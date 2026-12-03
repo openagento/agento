@@ -60,6 +60,7 @@ export async function healthcheck({ moduleConfigs, sanitizeHealthError }) {
       host: smtpConfig.host,
       port: smtpConfig.port,
       secure: smtpConfig.port === 465,
+      requireTLS: smtpConfig.port !== 465,  // verified TLS before any credential, as framework/mail.py does (SEC-9)
       auth: { user: smtpConfig.user, pass: smtpConfig.pass },
     });
     await transporter.verify();
@@ -133,6 +134,14 @@ export function register(server, { log, moduleConfigs, isToolEnabled, matchesWhi
         };
       }
 
+      if (/[\r\n]/.test(smtpConfig.from || '')) {
+        log('email_send', 'ERROR', 'invalid core/smtp_from');
+        return {
+          content: [{ type: 'text', text: 'Error: core/smtp_from is not one valid address.' }],
+          isError: true,
+        };
+      }
+
       if (smtpConfig.replyTo && !z.string().email().safeParse(smtpConfig.replyTo).success) {
         log('email_send', 'ERROR', 'invalid core/smtp_reply_to');
         return {
@@ -156,6 +165,7 @@ export function register(server, { log, moduleConfigs, isToolEnabled, matchesWhi
           host: smtpConfig.host,
           port: smtpConfig.port,
           secure: smtpConfig.port === 465,
+          requireTLS: smtpConfig.port !== 465,
           auth: { user: smtpConfig.user, pass: smtpConfig.pass },
         });
 

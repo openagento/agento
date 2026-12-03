@@ -116,6 +116,10 @@ enforced in **both** resolvers — Python (`framework/config_resolver.py`) and t
   `ScopedConfigService.get()` **raises** `ToolboxOnlyConfigError`, because a direct read is a bug in
   the caller; the bulk `resolve_all()` walk simply **omits** the path (walking every declared field is
   not a read of that one). `get_module()` sees `None`, exactly like an unset value.
+- **`"access": "operator_only"`** — the panel cannot set or delete the field, even for a user who may
+  edit config (refusal `CONFIG_USE_CLI`). `config:set` and the CLI still work. Use it for a field
+  that decides where a secret goes. Example: the SMTP relay host, port, user and sender, because account
+  mail carries reset and invite tokens to that relay. The value stays readable in the panel.
 - **`"allowEnv": false`** — the ENV source is refused for this field. `CONFIG__OUTLOOK__OUTLOOK_CLIENT_SECRET`
   is ignored rather than honoured, and `module:validate` **fails the deploy** that sets one, so a
   misconfiguration is loud instead of silent. Use it for anything that must not travel as plaintext in

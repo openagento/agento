@@ -1,22 +1,21 @@
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
+from agento.framework import mail
 from agento.framework.events import JobVerificationFailed, Verdict, VerifyReason
 from agento.framework.harness import McpInitReport, McpServerStatus
 from agento.modules.app_monitor.src import observers as obs
 from agento.modules.app_monitor.src.constants import (
     CFG_ALERT_EMAIL_TO,
-    CFG_ALERT_SMTP_FROM,
-    CFG_ALERT_SMTP_HOST,
-    CFG_ALERT_SMTP_PASSWORD,
-    CFG_ALERT_SMTP_PORT,
     CFG_ALERT_SMTP_TLS,
-    CFG_ALERT_SMTP_USER,
     CFG_SEND_ALERT_ON_MCP_ISSUES,
 )
 
@@ -66,17 +65,25 @@ def _mcp_init(*pairs: tuple[str, str]) -> McpInitReport:
 # Full SMTP config so _smtp_config() returns a usable object.
 _SMTP = {
     CFG_ALERT_EMAIL_TO: "ops@example.com",
-    CFG_ALERT_SMTP_HOST: "smtp.example.com",
-    CFG_ALERT_SMTP_PORT: 587,
-    CFG_ALERT_SMTP_USER: "u",
-    CFG_ALERT_SMTP_PASSWORD: "p",
-    CFG_ALERT_SMTP_FROM: "agento@example.com",
+    "alerts/smtp_host": "smtp.example.com",
+    "alerts/smtp_port": 587,
+    "alerts/smtp_user": "u",
+    "alerts/smtp_password": "p",
+    "alerts/smtp_from": "agento@example.com",
     CFG_ALERT_SMTP_TLS: True,
 }
 
 
 # Toolbox call count per session id; an id not listed is "unknown" (NULL).
 _COUNTS = {"calls_3": 3, "calls_5": 5, "zero_calls": 0}
+
+
+@pytest.fixture(autouse=True)
+def core_schema(monkeypatch):
+    """The relay reads `legacy_paths` from the real core manifest, so the test config stays honest."""
+    path = Path(__file__).resolve().parents[4] / "src/agento/modules/core/system.json"
+    schema = json.loads(path.read_text())
+    monkeypatch.setattr(mail, "get_manifests", lambda: [SimpleNamespace(name="core", config=schema)])
 
 
 @pytest.fixture(autouse=True)
@@ -265,7 +272,7 @@ class TestMcpHealthTelemetry:
         _patch_config(monkeypatch, **{
             CFG_SEND_ALERT_ON_MCP_ISSUES: True,
             CFG_ALERT_EMAIL_TO: "ops@example.com",
-            CFG_ALERT_SMTP_HOST: "",  # host empty -> _smtp_config() is None
+            "alerts/smtp_host": "",  # host empty -> _smtp_config() is None
         })
         saver = _patch_saver(monkeypatch)
         sender = _patch_sender(monkeypatch)
@@ -481,7 +488,7 @@ class TestAlertEmailObserver:
     def test_noop_when_no_email_to(self, monkeypatch):
         _patch_config(monkeypatch, **{
             CFG_ALERT_EMAIL_TO: "",
-            CFG_ALERT_SMTP_HOST: "smtp.example.com",
+            "alerts/smtp_host": "smtp.example.com",
         })
         sender = MagicMock()
         monkeypatch.setattr(obs, "send_alert", sender)
@@ -491,7 +498,7 @@ class TestAlertEmailObserver:
     def test_noop_when_no_smtp_host(self, monkeypatch):
         _patch_config(monkeypatch, **{
             CFG_ALERT_EMAIL_TO: "ops@example.com",
-            CFG_ALERT_SMTP_HOST: "",
+            "alerts/smtp_host": "",
         })
         sender = MagicMock()
         monkeypatch.setattr(obs, "send_alert", sender)
@@ -511,7 +518,7 @@ class TestAlertEmailObserver:
         smtp_cfg, to, subject, body = sender.call_args.args
         assert to == "ops@example.com"
         assert smtp_cfg.host == "smtp.example.com"
-        assert smtp_cfg.tls is True
+        assert smtp_cfg.legacy is True
         assert "42" in subject
         assert "RuntimeError" in subject
         assert "AI-70" in body
@@ -523,9 +530,9 @@ class TestAlertEmailObserver:
         distinction without opening a transcript."""
         _patch_config(monkeypatch, **{
             CFG_ALERT_EMAIL_TO: "ops@example.com",
-            CFG_ALERT_SMTP_HOST: "smtp.example.com",
-            CFG_ALERT_SMTP_PORT: 587,
-            CFG_ALERT_SMTP_FROM: "agento@example.com",
+            "alerts/smtp_host": "smtp.example.com",
+            "alerts/smtp_port": 587,
+            "alerts/smtp_from": "agento@example.com",
             CFG_ALERT_SMTP_TLS: False,
         })
         sender = MagicMock()
@@ -551,9 +558,9 @@ class TestAlertEmailObserver:
     def test_smtp_failure_is_swallowed(self, monkeypatch):
         _patch_config(monkeypatch, **{
             CFG_ALERT_EMAIL_TO: "ops@example.com",
-            CFG_ALERT_SMTP_HOST: "smtp.example.com",
-            CFG_ALERT_SMTP_PORT: 587,
-            CFG_ALERT_SMTP_FROM: "agento@example.com",
+            "alerts/smtp_host": "smtp.example.com",
+            "alerts/smtp_port": 587,
+            "alerts/smtp_from": "agento@example.com",
             CFG_ALERT_SMTP_TLS: False,
         })
         def _boom(*_a, **_kw):
@@ -568,7 +575,7 @@ class TestJobBlockedAlertObserver:
     def test_noop_when_no_email_to(self, monkeypatch):
         _patch_config(monkeypatch, **{
             CFG_ALERT_EMAIL_TO: "",
-            CFG_ALERT_SMTP_HOST: "smtp.example.com",
+            "alerts/smtp_host": "smtp.example.com",
         })
         sender = MagicMock()
         monkeypatch.setattr(obs, "send_alert", sender)
@@ -578,7 +585,7 @@ class TestJobBlockedAlertObserver:
     def test_noop_when_no_smtp_host(self, monkeypatch):
         _patch_config(monkeypatch, **{
             CFG_ALERT_EMAIL_TO: "ops@example.com",
-            CFG_ALERT_SMTP_HOST: "",
+            "alerts/smtp_host": "",
         })
         sender = MagicMock()
         monkeypatch.setattr(obs, "send_alert", sender)
@@ -634,14 +641,14 @@ class _BreachEvent:
 
 class TestSecurityBreachAlertObserver:
     def test_noop_when_no_email_to(self, monkeypatch):
-        _patch_config(monkeypatch, **{CFG_ALERT_EMAIL_TO: "", CFG_ALERT_SMTP_HOST: "smtp.example.com"})
+        _patch_config(monkeypatch, **{CFG_ALERT_EMAIL_TO: "", "alerts/smtp_host": "smtp.example.com"})
         sender = MagicMock()
         monkeypatch.setattr(obs, "send_alert", sender)
         obs.SecurityBreachAlertObserver().execute(_BreachEvent())
         sender.assert_not_called()
 
     def test_noop_when_no_smtp_host(self, monkeypatch):
-        _patch_config(monkeypatch, **{CFG_ALERT_EMAIL_TO: "ops@example.com", CFG_ALERT_SMTP_HOST: ""})
+        _patch_config(monkeypatch, **{CFG_ALERT_EMAIL_TO: "ops@example.com", "alerts/smtp_host": ""})
         sender = MagicMock()
         monkeypatch.setattr(obs, "send_alert", sender)
         obs.SecurityBreachAlertObserver().execute(_BreachEvent())
@@ -679,14 +686,14 @@ class _StallEvent:
 
 class TestMailboxStalledAlertObserver:
     def test_noop_when_no_email_to(self, monkeypatch):
-        _patch_config(monkeypatch, **{CFG_ALERT_EMAIL_TO: "", CFG_ALERT_SMTP_HOST: "smtp.example.com"})
+        _patch_config(monkeypatch, **{CFG_ALERT_EMAIL_TO: "", "alerts/smtp_host": "smtp.example.com"})
         sender = MagicMock()
         monkeypatch.setattr(obs, "send_alert", sender)
         obs.MailboxStalledAlertObserver().execute(_StallEvent())
         sender.assert_not_called()
 
     def test_noop_when_no_smtp_host(self, monkeypatch):
-        _patch_config(monkeypatch, **{CFG_ALERT_EMAIL_TO: "ops@example.com", CFG_ALERT_SMTP_HOST: ""})
+        _patch_config(monkeypatch, **{CFG_ALERT_EMAIL_TO: "ops@example.com", "alerts/smtp_host": ""})
         sender = MagicMock()
         monkeypatch.setattr(obs, "send_alert", sender)
         obs.MailboxStalledAlertObserver().execute(_StallEvent())
@@ -723,3 +730,37 @@ class TestMailboxStalledAlertObserver:
             raise OSError("network down")
         monkeypatch.setattr(obs, "send_alert", _boom)
         obs.MailboxStalledAlertObserver().execute(_StallEvent())  # must not raise
+
+
+class TestAlertTransport:
+    """`alerts/smtp_tls=false` is for the deprecated relay only; the core relay always needs TLS."""
+
+    @staticmethod
+    def _capture(monkeypatch):
+        calls = []
+        monkeypatch.setattr(mail, "send", lambda relay, *a, **kw: calls.append((relay, kw)))
+        return calls
+
+    def test_legacy_relay_with_tls_off_sends_plain(self, monkeypatch):
+        _patch_config(monkeypatch, **{**_SMTP, CFG_ALERT_SMTP_TLS: False})
+        calls = self._capture(monkeypatch)
+        obs.AlertEmailObserver().execute(_DeadEvent(job=_Job(), error=RuntimeError("x")))
+        assert calls[0][0].legacy and calls[0][1] == {"require_tls": False}
+
+    def test_legacy_relay_with_tls_on_requires_tls(self, monkeypatch):
+        _patch_config(monkeypatch, **_SMTP)
+        calls = self._capture(monkeypatch)
+        obs.AlertEmailObserver().execute(_DeadEvent(job=_Job(), error=RuntimeError("x")))
+        assert calls[0][1] == {"require_tls": True}
+
+    def test_core_relay_ignores_the_legacy_tls_switch(self, monkeypatch):
+        _patch_config(monkeypatch, **{**_SMTP, CFG_ALERT_SMTP_TLS: False})
+        real = mail.get_module_config
+        monkeypatch.setattr(
+            mail, "get_module_config", lambda n: {"smtp_host": "core.example.com"} if n == "core" else real(n),
+        )
+        monkeypatch.setattr(obs, "get_module_config", mail.get_module_config)
+        calls = self._capture(monkeypatch)
+        obs.AlertEmailObserver().execute(_DeadEvent(job=_Job(), error=RuntimeError("x")))
+        relay, kw = calls[0]
+        assert relay.host == "core.example.com" and not relay.legacy and kw == {"require_tls": True}

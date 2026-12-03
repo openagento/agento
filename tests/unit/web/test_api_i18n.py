@@ -72,7 +72,8 @@ def test_bootstrap_gives_the_instance_language_and_only_the_login_keys(web, monk
 
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"locale", "version", "messages"}
+    assert set(body) == {"locale", "version", "messages", "can_reset"}
+    assert body["can_reset"] is False  # no relay is set in this test
     assert (body["locale"], body["version"]) == (locale, catalogs.login[locale].version)
     assert set(body["messages"]) == {"panel"}
     assert set(body["messages"]["panel"]) == set(i18n.LOGIN_KEYS)
@@ -223,7 +224,7 @@ def test_bootstrap_answers_from_the_start_snapshot_and_merges_no_namespace(web, 
     for _ in range(2):
         r = httpx.get(f"{web}/api/panel/bootstrap")
         assert r.status_code == 200
-        assert r.json() == {"locale": locale, "version": served.login[locale].version,
+        assert r.json() == {"locale": locale, "version": served.login[locale].version, "can_reset": False,
                             "messages": {"panel": served.login[locale].messages}}
 
 

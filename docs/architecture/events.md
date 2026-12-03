@@ -322,3 +322,11 @@ On consumer hot-reload (per-tick re-bootstrap when idle), `module_reload_before`
 ## When to Add an Event
 
 [RULES.md](../../RULES.md) EVT-1 decides when to add an event; a plan writes the decision in its `Extension points` section. EVT-8 decides event or `di.json` protocol, and `_before` or `_after`.
+
+### Account transitions have no event
+
+A password change, a password reset (request and done), an invitation (send, resend, revoke, accept),
+a bulk role change and a rename dispatch **no event** (EVT-1). No observer needs one today. The audit
+is one structured log line per transition (logger `agento.account_audit`: `event`, `user_id`,
+`actor_user_id`; never an e-mail, token, password or IP). Add an event class in `framework/events.py`
+when a consumer needs one.

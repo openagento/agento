@@ -515,7 +515,8 @@ class TestSecurityMetadataTyposAreRejected:
                 if not isinstance(schema, dict):
                     continue
                 if "access" in schema:
-                    assert is_toolbox_only(schema), f"{system_path.parent.name}/{name}: access"
+                    assert is_toolbox_only(schema) or schema["access"] == "operator_only", (
+                        f"{system_path.parent.name}/{name}: access")
                 for key in ("allowEnv", "showInDefault", "showInWorkspace", "showInAgentView"):
                     if key in schema:
                         assert isinstance(schema[key], bool), f"{system_path.parent.name}/{name}: {key}"

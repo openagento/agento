@@ -1,0 +1,12 @@
+/* A visible 2px focus ring for text fields: the shared kit marks focus with a 1px border only, and
+   its rules are more specific than a plain one. It stays in the error state, in the error colour.
+   The kit and the theme are not changed. */
+html input:focus-visible,
+html textarea:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled) !important;
+  outline-offset: 1px;
+}
+html input[aria-invalid="true"]:focus-visible,
+html textarea[aria-invalid="true"]:focus-visible {
+  outline-color: var(--mantine-color-red-filled) !important;
+}

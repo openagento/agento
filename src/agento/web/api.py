@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from agento.framework import i18n
-from agento.framework.access import accounts, launches, sessions
+from agento.framework import i18n, mail
+from agento.framework.access import account_flows, accounts, launches, sessions
 from agento.framework.access.passwords import dummy_verify
 
 from . import app_path, security
@@ -37,6 +37,11 @@ class Request:
     session: sessions.Session | None = None
     session_token: str | None = None
     json: Any = None
+    # The client address the proxy vouched for (SEC-12), else the socket peer.
+    client_ip: str | None = None
+    # A handler sets it when it refused a one-time token: the listener counts that as a failed
+    # authentication of this client, with or without a session cookie.
+    rejected: bool = False
 
 
 @dataclass
@@ -93,7 +98,7 @@ def _seconds_until(dt: datetime) -> int:
 
 def user_json(user: accounts.User) -> dict:
     return {"id": user.id, "username": user.username, "role": user.role, "is_active": user.is_active,
-            "ui_locale": user.ui_locale}
+            "ui_locale": user.ui_locale, "invite_status": user.invite_status}
 
 
 class LoginThrottle:
@@ -250,7 +255,13 @@ def panel_bootstrap(req: Request) -> Response:
     """GET /api/panel/bootstrap: the sign-in screen's language and texts, for a caller with no session."""
     tag = i18n.instance_language(req.conn)
     login = i18n.current().login[tag]
-    return Response(200, {"locale": tag, "version": login.version, "messages": {i18n.PANEL_NAMESPACE: login.messages}})
+    try:
+        can_reset = mail.account_ready(req.conn, req.origins.panel)
+    except Exception as exc:  # the sign-in page must load; "no reset" is the safe answer
+        logger.warning("panel bootstrap: mail setup unreadable (%s)", type(exc).__name__)
+        can_reset = False
+    return Response(200, {"locale": tag, "version": login.version, "can_reset": can_reset,
+                          "messages": {i18n.PANEL_NAMESPACE: login.messages}})
 
 
 def panel_catalog(req: Request) -> Response:
@@ -304,12 +315,18 @@ def _access_error(exc: accounts.AccessError) -> Response:
     msg = str(exc)
     if msg == "not allowed":
         return error(403, "forbidden", code="FORBIDDEN")
-    return error(404 if msg.endswith("not found") else 400, msg, code=exc.code, params=exc.params)
+    status = _STATUS_OF_CODE.get(exc.code or "", 404 if msg.endswith("not found") else 400)
+    return error(status, msg, code=exc.code, params=exc.params)
+
+
+# A refusal that is not a plain bad request: the server cannot mail now, or the account is in the wrong state.
+_STATUS_OF_CODE = {"MAIL_BUSY": 503, "MAIL_NOT_CONFIGURED": 409, "NOT_INVITED": 409, "USER_INACTIVE": 409,
+                   "ACCOUNT_IN_USE": 409}
 
 
 def _actor(req: Request) -> accounts.Actor:
-    """The ``(id, role)`` the route check authorized; the writer re-checks it on the locked row."""
-    return req.session.user.id, req.session.user.role
+    """The ``(id, role, session id)`` the route check authorized; the writer re-checks all three on the locked rows."""
+    return req.session.user.id, req.session.user.role, req.session.id
 
 
 def agent_views(req: Request) -> Response:
@@ -357,7 +374,9 @@ def invoke(req: Request) -> Response:
 
 
 def admin_list_users(req: Request) -> Response:
-    return Response(200, [user_json(u) for u in accounts.list_users(req.conn)])
+    users = accounts.list_users(req.conn)
+    can_reset = account_flows.reset_flags(req.conn, users)
+    return Response(200, [{**user_json(u), "can_reset": can_reset.get(u.id, False)} for u in users])
 
 
 def admin_create_user(req: Request) -> Response:
@@ -389,6 +408,157 @@ def admin_update_user(req: Request) -> Response:
     except accounts.AccessError as exc:
         return _access_error(exc)
     return Response(200, user_json(accounts.get_user(req.conn, user_id)))
+
+
+def _too_many(retry: int) -> Response:
+    refused = error(429, "too many requests", code="RATE_LIMITED")
+    refused.headers.append(("Retry-After", str(retry)))
+    return refused
+
+
+RESET_LIMIT, RESET_WINDOW_SECONDS = 5, 3600
+
+
+def password_reset_request(req: Request) -> Response:
+    """POST /api/password-reset/request: 202 for any address. The route only checks the limiter
+    and queues the address; the lookup, the token and the mail run in a worker, so an existing
+    and a missing account take one path."""
+    from . import rate_limit, server
+
+    username = _body(req).get("username")
+    if not isinstance(username, str):
+        return error(400, "username is required", code="INVALID_REQUEST")
+    for kind, value in (("reset_ip", req.client_ip or "unknown"), ("reset_address", username[:191])):
+        decision = rate_limit.count_within(req.conn, rate_limit.bucket(kind, value),
+                                           limit=RESET_LIMIT, window_seconds=RESET_WINDOW_SECONDS)
+        if not decision.allowed:
+            return _too_many(decision.retry_after)
+    account_flows.enqueue_reset(server.connect, username, req.origins.panel)
+    return Response(202, {})
+
+
+def _token_refusal(req: Request, exc: accounts.AccessError) -> Response:
+    req.rejected = exc.code == "TOKEN_INVALID"
+    return _access_error(exc)
+
+
+TOKEN_LIMIT = 10  # tries per token and route in RESET_WINDOW_SECONDS; a mistyped password is not a guess
+_TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_-]{43}")  # secrets.token_urlsafe(32)
+
+
+def _token_and_password(req: Request, route: str) -> tuple[str, str] | Response:
+    """The body, with a token of the one shape we issue, counted per route and token hash. A
+    malformed token is refused here, before any password hashing (SEC-12)."""
+    from . import rate_limit
+
+    body = _body(req)
+    token, password = body.get("token"), body.get("password")
+    if not isinstance(token, str) or not isinstance(password, str):
+        return error(400, "token and password are required", code="INVALID_REQUEST")
+    if not _TOKEN_SHAPE.fullmatch(token):
+        req.rejected = True
+        return error(400, "this link is not valid", code="TOKEN_INVALID")
+    decision = rate_limit.count_within(req.conn, rate_limit.bucket(route, token),
+                                       limit=TOKEN_LIMIT, window_seconds=RESET_WINDOW_SECONDS)
+    if not decision.allowed:
+        return _too_many(decision.retry_after)
+    return token, password
+
+
+def password_reset_confirm(req: Request) -> Response:
+    """POST /api/password-reset/confirm: the token is in the body, never in a URL. No sign-in follows."""
+    given = _token_and_password(req, "reset_token")
+    if isinstance(given, Response):
+        return given
+    try:
+        account_flows.confirm_reset(req.conn, *given)
+    except accounts.AccessError as exc:
+        return _token_refusal(req, exc)
+    return Response(200, {})
+
+
+def invitation_accept(req: Request) -> Response:
+    """POST /api/invitations/accept: set the first password; the answer is the login answer."""
+    given = _token_and_password(req, "invite_token")
+    if isinstance(given, Response):
+        return given
+    try:
+        session, token = account_flows.accept_invite(req.conn, *given)
+    except accounts.AccessError as exc:
+        return _token_refusal(req, exc)
+    return Response(200, _session_json(req.conn, session, token),
+                    [("Set-Cookie", security.session_cookie(token, _seconds_until(session.expires_at)))])
+
+
+def profile_password(req: Request) -> Response:
+    """POST /api/profile/password: the caller's own account; the other sessions end."""
+    body = _body(req)
+    current, new = body.get("current_password"), body.get("new_password")
+    if not isinstance(current, str) or not isinstance(new, str):
+        return error(400, "current_password and new_password are required", code="INVALID_REQUEST")
+    key = f"password:{req.session.user.id}"  # not a username shape, so it cannot meet a login key
+    if THROTTLE.blocked(key):
+        return error(429, "too many failed attempts, try later", code="AUTH_THROTTLED")
+    try:
+        account_flows.change_password(req.conn, req.session.user.id, req.session.id, current, new)
+    except accounts.AccessError as exc:
+        if exc.code == "PASSWORD_WRONG":
+            THROTTLE.fail(key)
+        return _access_error(exc)
+    THROTTLE.reset(key)
+    return Response(200, {})
+
+
+def admin_invite_user(req: Request) -> Response:
+    body = _body(req)
+    locale = body.get("locale")
+    if locale is not None and not isinstance(locale, str):
+        return error(400, "locale must be a string", code="INVALID_REQUEST")
+    try:
+        user = account_flows.invite(req.conn, body.get("username"), body.get("role"), locale,
+                                    actor=_actor(req), panel_origin=req.origins.panel)
+    except accounts.AccessError as exc:
+        return _access_error(exc)
+    return Response(201, user_json(user))
+
+
+def admin_resend_invite(req: Request) -> Response:
+    try:
+        account_flows.resend(req.conn, int(req.params["id"]), actor=_actor(req), panel_origin=req.origins.panel)
+    except accounts.AccessError as exc:
+        return _access_error(exc)
+    return Response(200, {})
+
+
+def admin_revoke_invite(req: Request) -> Response:
+    try:
+        account_flows.revoke(req.conn, int(req.params["id"]), actor=_actor(req))
+    except accounts.AccessError as exc:
+        return _access_error(exc)
+    return Response(200, {})
+
+
+def admin_send_reset(req: Request) -> Response:
+    try:
+        account_flows.send_reset(req.conn, int(req.params["id"]), actor=_actor(req),
+                                 panel_origin=req.origins.panel)
+    except accounts.AccessError as exc:
+        return _access_error(exc)
+    return Response(202, {})
+
+
+def admin_set_role(req: Request) -> Response:
+    body = _body(req)
+    ids, role = body.get("ids"), body.get("role")
+    if (not isinstance(ids, list) or not 0 < len(ids) <= account_flows.MAX_BULK
+            or not all(_positive_int(i) for i in ids) or not isinstance(role, str)):
+        return error(400, f"ids is a list of 1 to {account_flows.MAX_BULK} user ids and role is a string",
+                     code="INVALID_REQUEST")
+    try:
+        results = account_flows.bulk_set_role(req.conn, ids, role, actor=_actor(req))
+    except accounts.AccessError as exc:
+        return _access_error(exc)
+    return Response(200, {"results": results})
 
 
 def _launch_json(launch: launches.Launch) -> dict:
@@ -492,6 +662,11 @@ def _r(method: str, pattern: str, handler, *, acl: str | tuple[str, ...], **kw) 
 
 ROUTES: list[Route] = [
     _r("POST", "/api/session", login, auth="login", json_body=True, acl="anonymous"),
+    # Public, token in the body: no CSRF token (there is no session), the Origin check stays.
+    _r("POST", "/api/password-reset/request", password_reset_request, auth="login", json_body=True, acl="anonymous"),
+    _r("POST", "/api/password-reset/confirm", password_reset_confirm, auth="login", json_body=True, acl="anonymous"),
+    _r("POST", "/api/invitations/accept", invitation_accept, auth="login", json_body=True, acl="anonymous"),
+    _r("POST", "/api/profile/password", profile_password, json_body=True, acl="self"),
     # "self": each handler scopes to the user's own rows or to the scope grants.
     _r("GET", "/api/session", get_session, acl="self"),
     _r("DELETE", "/api/session", logout, acl="self"),
@@ -507,6 +682,11 @@ ROUTES: list[Route] = [
     _r("GET", "/api/admin/users", admin_list_users, acl="admin.users"),
     _r("POST", "/api/admin/users", admin_create_user, json_body=True, acl="admin.users.create"),
     _r("PATCH", r"/api/admin/users/(?P<id>[0-9]{1,10})", admin_update_user, json_body=True, acl="admin.users.edit"),
+    _r("POST", "/api/admin/users:invite", admin_invite_user, json_body=True, acl="admin.users.invite"),
+    _r("POST", "/api/admin/users:set-role", admin_set_role, json_body=True, acl="admin.users.edit"),
+    _r("POST", r"/api/admin/users/(?P<id>[0-9]{1,10})/invite", admin_resend_invite, acl="admin.users.invite"),
+    _r("DELETE", r"/api/admin/users/(?P<id>[0-9]{1,10})", admin_revoke_invite, acl="admin.users.invite"),
+    _r("POST", r"/api/admin/users/(?P<id>[0-9]{1,10})/reset", admin_send_reset, acl="admin.users.edit"),
 ]
 
 # Last: admin_api imports the request types above and adds its routes to ROUTES. Its own module

@@ -93,7 +93,7 @@ describe("Roles", () => {
     expect(await screen.findByRole("option", { name: "Ops" })).toBeInTheDocument();
   });
 
-  it.each([["en", "Users", "Users · Agento", "Add a user", "Active"], ["pl", "Użytkownicy", "Użytkownicy · Agento", "Dodawanie użytkownika", "Aktywny"]])(
+  it.each([["en", "Users", "Users · Agento", "Invite a user", "Active"], ["pl", "Użytkownicy", "Użytkownicy · Agento", "Zaproś użytkownika", "Aktywny"]])(
     "shows the Users screen in %s", async (tag, title, tab, form, status) => {
       await stubApi({ ...base, "/api/admin/users": [{ id: 2, username: "bob", role: "ops", is_active: true }] });
       renderInLocale(tag, "/users", ROUTES);
@@ -115,12 +115,12 @@ describe("Roles", () => {
       expect(document.title).toBe(title);
     });
 
-  it("a refused new user reads the Polish text of its code, never the server's words", async () => {
-    await stubApi({ ...base, "POST /api/admin/users": refused("USERNAME_TAKEN") });
+  it("a refused invitation reads the Polish text of its code, never the server's words", async () => {
+    await stubApi({ ...base, "POST /api/admin/users:invite": refused("USERNAME_TAKEN") });
     renderInLocale("pl", "/users", ROUTES);
-    fireEvent.change(screen.getByRole("textbox", { name: "Nazwa użytkownika" }), { target: { value: "bob" } });
-    fireEvent.click(screen.getByRole("button", { name: "Dodaj użytkownika" }));
-    expect(await screen.findByText("Użytkownik o tej nazwie już istnieje.")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: /^Adres e-mail/ }), { target: { value: "bob@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Wyślij zaproszenie" }));
+    expect(await screen.findByText("Użytkownik z tym adresem e-mail już istnieje.")).toBeInTheDocument();
     expect(screen.queryByText("server words")).toBeNull();
   });
 

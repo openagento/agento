@@ -28,18 +28,27 @@ class InvokeResult:
 
 def invoke_tool(conn, session: Session, tool: str, arguments: dict, *, workspace_id: int,
                 agent_view_id: int | None, timeout: float = 30.0) -> InvokeResult:
-    with conn.cursor() as cur:
-        cur.execute("SELECT TIMESTAMPDIFF(SECOND, NOW(), expires_at) AS left_s FROM session WHERE id = %s",
-                    (session.id,))
-        row = cur.fetchone()
-    # The capability never outlives the session it is minted from (the verifier checks it too).
-    ttl = min(resolve_auth_ttls(conn, workspace_id)["capability_ttl"], row["left_s"] if row else 0)
-    if ttl <= 0:
-        return InvokeResult(401, {"ok": False, "error": {"code": "unauthorized", "message": "session expired"}})
-    token = issue_capability(
-        conn, kind="user_session", agent_view_id=agent_view_id, workspace_id=workspace_id,
-        ttl_seconds=ttl, allowed_transports=["http"], subject_id=str(session.user.id), source_id=session.id,
-    )
+    # A fresh transaction and a locking read: the request's old snapshot cannot show a session that a
+    # reset revoked since, and the mint commits in the same transaction as the check (SEC-7).
+    conn.begin()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT TIMESTAMPDIFF(SECOND, NOW(), expires_at) AS left_s FROM session"
+                        " WHERE id = %s AND user_id = %s AND revoked_at IS NULL FOR SHARE",
+                        (session.id, session.user.id))
+            row = cur.fetchone()
+        # The capability never outlives the session it is minted from (the verifier checks it too).
+        ttl = min(resolve_auth_ttls(conn, workspace_id)["capability_ttl"], row["left_s"] if row else 0)
+        if ttl <= 0:
+            conn.rollback()
+            return InvokeResult(401, {"ok": False, "error": {"code": "unauthorized", "message": "session expired"}})
+        token = issue_capability(
+            conn, kind="user_session", agent_view_id=agent_view_id, workspace_id=workspace_id,
+            ttl_seconds=ttl, allowed_transports=["http"], subject_id=str(session.user.id), source_id=session.id,
+        )
+    except BaseException:
+        conn.rollback()
+        raise
     return _post(conn, tool, arguments, token, timeout)
 
 

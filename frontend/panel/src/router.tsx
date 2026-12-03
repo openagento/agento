@@ -5,11 +5,12 @@ import { ensureCatalog } from "./catalogStore";
 import { MODULES } from "./generated/registry";
 import { Shell } from "./Shell";
 import { ModuleRoute } from "./ModuleRoute";
+import { takeFragmentToken } from "./fragmentToken";
 import { safeNext } from "./safeNext";
 
 let booted: Promise<unknown> | null = null;
 
-/** Every page but /login needs a session; the first visit asks `GET /api/session`, then loads the
+/** Every page but /login, /reset and /invite needs a session; the first visit asks `GET /api/session`, then loads the
  *  catalog of the session's language, so the first screen is not shown in English first. */
 async function requireSession({ request }: { request: Request }) {
   booted ??= boot().then(() => ensureCatalog(getLocale())).catch(() => null);
@@ -28,12 +29,16 @@ export function moduleRoutes(modules: PanelModule[]): RouteObject[] {
 
 export const routes: RouteObject[] = [
   { path: "/login", lazy: async () => ({ Component: (await import("./routes/Login")).Login }) },
+  // Public, outside `requireSession`: the mailed links. The loader moves the token out of the address.
+  { path: "/reset", loader: takeFragmentToken, lazy: async () => ({ Component: (await import("./routes/Reset")).Reset }) },
+  { path: "/invite", loader: takeFragmentToken, lazy: async () => ({ Component: (await import("./routes/Invite")).Invite }) },
   {
     path: "/",
     loader: requireSession,
     element: <Shell modules={MODULES} />,
     children: [
       { index: true, lazy: async () => ({ Component: (await import("./routes/Home")).Home }) },
+      { path: "profile", lazy: async () => ({ Component: (await import("./routes/Profile")).Profile }) },
       { path: "users", lazy: async () => ({ Component: (await import("./routes/Users")).Users }) },
       { path: "users/roles", lazy: async () => ({ Component: (await import("./routes/Users")).Users }) },
       { path: "users/roles/:code", lazy: async () => ({ Component: (await import("./routes/RoleEdit")).RoleEdit }) },

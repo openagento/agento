@@ -16,7 +16,7 @@ from ..config_resolver import (
     read_config_defaults,
 )
 from ..config_schema import allowed_scopes as get_allowed_scopes
-from ..config_schema import env_allowed, is_scope_allowed, is_secret_field
+from ..config_schema import env_allowed, is_operator_only, is_scope_allowed, is_secret_field
 from ..config_test.manifest import tester_label
 from ..config_validation import max_length_of
 from ..harness import HARNESS_OPTION_KEY
@@ -68,6 +68,8 @@ class ResolvedField:
     # A secret (config_schema.is_secret_field) has value None and is_set from presence only.
     secret: bool = False
     is_set: bool = False
+    # An `operator_only` field: the panel shows it and tests it, but never sets or deletes it.
+    operator_only: bool = False
 
 
 def _count_modules() -> int:
@@ -481,6 +483,7 @@ def get_resolved_fields(conn, module: str, scope: str = Scope.DEFAULT, scope_id:
             max_length=max_length_of(field_schema),
             secret=secret,
             is_set=is_set,
+            operator_only=is_operator_only(field_schema),
         )
 
     results: list[ResolvedField] = []
@@ -623,13 +626,24 @@ def set_config_value(
     return changed
 
 
-def delete_config_override(conn, path: str, scope: str = Scope.DEFAULT, scope_id: int = 0) -> bool:
+def delete_config_override(conn, path: str, scope: str = Scope.DEFAULT, scope_id: int = 0, *,
+                           actor=None) -> bool:
+    """Delete one override. With an ``actor`` (the panel) the actor is re-checked under its row lock
+    first, like the write (SEC-7); a refusal raises ``AccessError``."""
     from ..core_config import config_delete
 
     _ensure_conn(conn)
-    result = config_delete(conn, path, scope=scope, scope_id=scope_id)
-    conn.commit()
-    return result
+    if actor is None:
+        result = config_delete(conn, path, scope=scope, scope_id=scope_id)
+        conn.commit()
+        return result
+    from ..access.accounts import _in_transaction, _lock_actor_and
+
+    def work(cur):
+        _lock_actor_and(cur, actor, leaf="admin.config.edit")
+        return config_delete(conn, path, scope=scope, scope_id=scope_id)
+
+    return _in_transaction(conn, work)
 
 
 # --- Tool/skill enablement (Access screen) ------------------------------------

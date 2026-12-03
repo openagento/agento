@@ -6,6 +6,7 @@
   "server_concurrency_budget": 10,
   "smtp_port": 587,
   "smtp_reply_to": "",
+  "public_url": "",
   "allow_subdomains": true,
   "allow_http": false,
   "auth/session_max_ttl": 43200,

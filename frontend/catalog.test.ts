@@ -93,8 +93,15 @@ describe("the shipped catalogs", () => {
   it("holds every sign-in key the server sends before a session exists", () => {
     const login = Object.keys(read("panel", SOURCE)).filter((key) => key.startsWith("login."));
     expect(login.sort()).toEqual([
-      "login.document_title", "login.error.AUTH_INVALID_CREDENTIALS", "login.error.AUTH_THROTTLED",
-      "login.error.RATE_LIMITED", "login.error.generic", "login.password", "login.submit", "login.title", "login.username",
+      "login.back", "login.document_title", "login.email", "login.error.AUTH_INVALID_CREDENTIALS",
+      "login.error.AUTH_THROTTLED", "login.error.PASSWORD_INVALID", "login.error.RATE_LIMITED",
+      "login.error.TOKEN_INVALID", "login.error.generic", "login.forgot", "login.invite.document_title",
+      "login.invite.intro", "login.invite.link_invalid", "login.invite.submit", "login.invite.title",
+      "login.link_invalid.title", "login.password", "login.password_again", "login.password_mismatch",
+      "login.password_new", "login.request_failed", "login.reset.document_title", "login.reset.done",
+      "login.reset.done_title", "login.reset.intro", "login.reset.link_invalid", "login.reset.new_link",
+      "login.reset.new_title", "login.reset.save", "login.reset.sent", "login.reset.sent_title", "login.reset.submit",
+      "login.reset.title", "login.reset.unavailable", "login.submit", "login.title", "login.username",
     ]);
   });
 });
@@ -198,7 +205,9 @@ describe("the keys the source asks for", () => {
     const ofAModule = !dirs(FRAMEWORK).includes(namespace);
     const prefixes = scanned.flatMap((s) => s.families).filter((f) => f.namespace === namespace || (f.namespace === undefined && ofAModule))
       .map((f) => f.prefix);
-    expect(Object.keys(read(namespace, SOURCE)).filter((key) => !asked.has(key) && !prefixes.some((prefix) => key.startsWith(prefix))))
+    // The mail texts are composed by the backend (framework/access/account_flows.py), not by a panel source.
+    const ofTheBackend = namespace === "panel" ? ["mail."] : [];
+    expect(Object.keys(read(namespace, SOURCE)).filter((key) => !asked.has(key) && ![...prefixes, ...ofTheBackend].some((prefix) => key.startsWith(prefix))))
       .toEqual([]);
   });
 

@@ -255,6 +255,23 @@ def test_owner_change_is_admin_only_and_moves_the_conversation(conn, granted):
     assert type(_Recorder.seen[-1]).__name__ == "ScheduleOwnerChangedEvent"
 
 
+def test_a_pending_invitee_cannot_be_given_a_schedule_or_a_share(conn, granted):
+    """SEC-7: revoking that invitation would delete the schedule, past the scheduler's own delete rules."""
+    sid = _create(conn, granted["owner"], view=granted["view"]).body["id"]
+    pending = accounts.create_user(conn, "pending@example.com", "user", None)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE `user` SET invited_at = NOW() WHERE id = %s", (pending.id,))
+    conn.commit()
+    req = _Req(conn, granted["admin"], params={"id": str(sid)}, json={"user_id": pending.id})
+    assert routes.change_owner(req).status == 404
+    assert _one(conn, "SELECT owner_user_id FROM schedule WHERE id = %s", (sid,))["owner_user_id"] == granted["owner"].id
+    share = routes.put_member(_Req(conn, granted["admin"], params={"id": str(sid)}, json={"username": pending.username}))
+    assert share.status in (400, 404)
+    assert _one(conn, "SELECT COUNT(*) AS n FROM schedule_member WHERE schedule_id = %s", (sid,))["n"] == 0
+    names = [r["username"] for r in routes.member_options(_Req(conn, granted["owner"], params={"id": str(sid)})).body]
+    assert "c-stranger" in names and pending.username not in names
+
+
 # --- Run now, delete ----------------------------------------------------------------------
 
 def test_run_now_fires_through_tick_and_a_second_run_overlaps(conn, granted):

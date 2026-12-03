@@ -11,7 +11,6 @@ import {
   Users, Wrench,
 } from "lucide-react";
 import { useAvailable } from "./availability";
-import { ProfileDialog } from "./ProfileDialog";
 
 // The NavbarSimple pattern from ui.mantine.dev (frontend/lookbook/NavbarSimple): icon links, and
 // the session actions in a footer under the links.
@@ -39,13 +38,13 @@ const navItem = (to: string, label: string, Icon: Parameters<typeof icon>[0], pa
     active={to === "/" ? pathname === "/" : pathname === to || pathname.startsWith(to + "/")} />
 );
 
-/** Each screen and the admin leaves that show it (any one is enough): Users holds the Roles tab too. */
+/** Each screen and the admin leaves that show it (any one is enough): Users holds the Roles tab and the Invite form too. */
 const adminScreens = (t: Translate): [string, string, Parameters<typeof icon>[0], string[]][] => [
   ["/", t("nav.dashboard"), LayoutDashboard, ["admin.dashboard"]], ["/admin/jobs", t("nav.jobs"), ListChecks, ["admin.jobs"]],
   ["/admin/agents", t("nav.agents"), Bot, ["admin.agents"]],
   ["/admin/credentials", t("nav.credentials"), KeyRound, ["admin.credentials"]],
   ["/admin/tools", t("nav.tools"), Wrench, ["admin.tools"]], ["/admin/skills", t("nav.skills"), Sparkles, ["admin.skills"]],
-  ["/admin/config", t("nav.config"), Settings, ["admin.config"]], ["/users", t("nav.users"), Users, ["admin.users", "admin.roles"]],
+  ["/admin/config", t("nav.config"), Settings, ["admin.config"]], ["/users", t("nav.users"), Users, ["admin.users", "admin.users.invite", "admin.roles"]],
 ];
 
 /** The NavbarLinksGroup pattern (frontend/lookbook/NavbarLinksGroup) as a nested Mantine NavLink.
@@ -65,7 +64,6 @@ export function AdminNav({ onNavigate }: { onNavigate: () => void }) {
 
 export function Shell({ modules }: { modules: PanelModule[] }) {
   const [opened, { toggle, close }] = useDisclosure();
-  const [profileOpened, profile] = useDisclosure();
   const user = useSession();
   const dashboard = useCan("admin.dashboard");
   const navigate = useNavigate();
@@ -101,11 +99,11 @@ export function Shell({ modules }: { modules: PanelModule[] }) {
       <AppShell.Header>
         <Group h="100%" px="md" justify="space-between">
           <Group>
-            <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label={t("shell.toggle_navigation")} />
+            <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" style={{ boxSizing: "content-box", padding: 8 }} aria-label={t("shell.toggle_navigation")} />
             <strong>{PRODUCT_NAME}</strong>
           </Group>
-          <Button variant="subtle" onClick={profile.open}
-            aria-label={t("shell.profile_of", { username: user.username })} aria-haspopup="dialog">
+          <Button variant="subtle" onClick={() => navigate("/profile")}
+            aria-label={t("shell.profile_of", { username: user.username })}>
             <Group gap={6} wrap="nowrap"><CircleUser size={18} strokeWidth={1.5} aria-hidden />{user.username}</Group>
           </Button>
         </Group>
@@ -118,6 +116,7 @@ export function Shell({ modules }: { modules: PanelModule[] }) {
           <AdminNav onNavigate={close} />
         </AppShell.Section>
         <AppShell.Section pt="md" style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
+          {navItem("/profile", t("nav.profile"), CircleUser, location.pathname, close)}
           <NavLink component="button" fw={500} leftSection={icon(scheme === "dark" ? Sun : Moon)}
             label={scheme === "dark" ? t("shell.light_theme") : t("shell.dark_theme")}
             onClick={() => setColorScheme(scheme === "dark" ? "light" : "dark")} />
@@ -126,7 +125,6 @@ export function Shell({ modules }: { modules: PanelModule[] }) {
         </AppShell.Section>
       </AppShell.Navbar>
       <AppShell.Main><Outlet /></AppShell.Main>
-      <ProfileDialog opened={profileOpened} onClose={profile.close} />
     </AppShell>
   );
 }

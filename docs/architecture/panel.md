@@ -87,7 +87,8 @@ panel page                      web                                  proxy / app
    |                               | retention lock (va_ret:<sha1(code)>, 5 s) taken
    |                               | toolbox /admin resolve of the approved version:
    |                               |   served tree restored, content_id equal? else 409
-   |                               | create_launch: user row locked, grant re-checked,
+   |                               | create_launch: user row locked, request session live,
+   |                               |   grant re-checked,
    |                               |   cap applied, version and actions pinned, only hashes stored
    |                               | retention lock released
    |<------------------------------| 201 {launch_id, version_id, redeem: {url, fields}}
@@ -122,6 +123,7 @@ panel page                      web                                  proxy / app
 - The redeem does not need the proxy secret: the exchange code is the credential. It needs the exact panel `Origin`. It does not check `Sec-Fetch-Site`: panel and apps can be two sites (`panel.localhost` and `apps.localhost` are), so the browser sends `cross-site`.
 - A 403 from `/internal/authz/app` clears every presented launch cookie whose launch is no longer
   live. Caddy returns the deny response, headers included, to the client (measured).
+- `create_launch(session_id=)` checks under the user lock that the request's session is live: owned by the account, unexpired and unrevoked (`accounts.require_live_session`). A request that passed authentication before a password reset revoked its session is refused, and the launch and preview routes answer it as `404` (any `AccessError`). `session_id=None` is only for the CLI and tests, which have no session.
 - A launch serves the version approved for the view and pins its `allowed_actions`; a preview
   serves `current` and authorizes no action. See [../modules/miniapps.md](../modules/miniapps.md).
   A toolbox failure is `503`, never a files-only guess.
@@ -155,7 +157,7 @@ Access comes from `role_grant` rows:
   `admin.tools`, `admin.skills`, `admin.config`, `admin.users`, `admin.roles`; the modules add
   `versioned_artifacts`) and one per action (`admin.credentials.edit`, `admin.credentials.create`,
   `admin.config.edit` — also the Tools and Skills switches, `admin.tools.classify` — tool labels
-  and review status, which also need the `admin` role, `admin.users.create|edit`,
+  and review status, which also need the `admin` role, `admin.users.create|edit|invite`,
   `admin.roles.create|edit|delete`, `versioned_artifacts.publish|delete`). Miniapps have no leaf:
   their rights are per app (D-MINIAPP-3).
   `admin` holds every leaf built in. The session's `user.acl` lists the leaves the panel shows. A role
@@ -187,7 +189,7 @@ role tree and `held_admin`; its `role_grant` rows stay and work again when the m
 | a leaf id, e.g. `"admin.jobs"` | a signed-in user whose role holds the leaf (`accounts.may`), else 403 |
 | a list of leaf ids | a signed-in user whose role holds any one of them |
 | `"self"` | any signed-in user; the handler scopes to the user's own rows or to the scope grants (`can_reach`, `artifact.launch`, `conversation.*`) |
-| `"anonymous"` | anybody; only for a route with `auth: "login"` (`POST /api/session`, `GET /api/panel/bootstrap`) |
+| `"anonymous"` | anybody; only for a route with `auth: "login"` (`POST /api/session`, `GET /api/panel/bootstrap`, `POST /api/password-reset/request`, `POST /api/password-reset/confirm`, `POST /api/invitations/accept`; guards: [Rate limiting](#rate-limiting), [zero-trust.md](zero-trust.md#known-exceptions-and-debt)) |
 
 A built-in route (`web/api.py`, `web/admin_api.py`) cannot be written without `acl` (`Route.acl`
 has no default). A module route in `di.json` `routes[]` must have `acl`; it may name only its own
@@ -198,11 +200,51 @@ own (a test guards `src/` of every core module). Three paths are outside the rou
 their own checks: `/health` (none), `/internal/authz/app` (the proxy secret) and
 `/internal/launch/redeem` (the exchange code).
 
+### Panel: Users
+
+The user name is the e-mail address of the person (lower case, 191 characters at most). There is no
+e-mail column, and the panel cannot change a name or an e-mail; the CLI `user:rename` does
+([user.md](../cli/user.md)). An older name with no `@` (for example `admin`) still signs in and changes its
+password. It has no reset and no invitation until it is renamed to one e-mail address. An admin never
+sees or sets a password: the Users screen has an **Invite** form (e-mail, role, language; no password
+field) in place of a create form. `GET /api/admin/users` gives each row `can_reset` (the one predicate `send_reset` uses: the account has a password, is active and its name is one e-mail address; the reset button shows from it, so the button and the server agree) and `invite_status`: `none`,
+`open` (an unused invite token exists) or `expired`. It is separate from `is_active`; deactivation ends
+the open tokens, so a deactivated pending account shows `expired`. The screen reads the list again every 30 s and after each change.
+
+| Method | Path | Leaf | Answer |
+|---|---|---|---|
+| POST | `/api/admin/users:invite` | `admin.users.invite` | `{username, role, locale?}` → 201 the user (pending, no password); mails a link valid 7 days |
+| POST | `/api/admin/users/<id>/invite` | `admin.users.invite` | resend: a new token; the old one ends |
+| DELETE | `/api/admin/users/<id>` | `admin.users.invite` | revoke: deletes a pending invited user with its tokens, sessions and launches. Any other user is refused (`NOT_INVITED`). An account that any other row refers to (found from the schema: a schedule owner or share, a miniapp membership, a conversation, …) is refused with 409 `ACCOUNT_IN_USE`, because the cascade would delete that row without its owner's authorization or audit |
+| POST | `/api/admin/users/<id>/reset` | `admin.users.edit` | 202; mails a reset link to that user. The admin does not learn the password |
+| POST | `/api/admin/users:set-role` | `admin.users.edit` | `{ids: [1..200], role}` → `{results}`: one entry per id, changed or skipped with a code. A skipped id has a `code`: `SELF_CHANGE` (the own account), `ROLE_UNCHANGED` (the user already has the role: skipped, not reported as changed, not audited, sessions kept), `LAST_ADMIN`, `USER_NOT_FOUND`, `ROLE_UNKNOWN` or `FORBIDDEN` |
+| POST | `/api/profile/password` | `self` | `{current_password, new_password}`; the other sessions end, the current one stays |
+
+- **Who may give a role** (invite, create, `PATCH`, set role; `accounts._can_assign`): an `admin` actor may give any role. Any other actor may give only a role that is not `admin` and that conveys nothing but global panel leaves the actor holds itself: a role with a scoped (workspace or agent_view) grant, a tool grant, or any foreign-key reference to `role.code` outside `user` and `role_grant` (for example a miniapp membership by role) is admin-only to assign. The role and its grants are read under locks in the same transaction. The actor's session and the leaf of the route are checked again under the row lock, so a request that passed the listener before a reset or a grant removal cannot write.
+- Every credential change ends the account's sessions **and miniapp launches** (a launch is a bearer too): password reset, `user:password`, `user:rename`, a role change and deactivation. The own password change (`POST /api/profile/password`) ends the other sessions and **all** launches, and keeps the current panel session.
+- Invite, resend, revoke, reset and set role run under the row locks of the actor and the target. An
+  action on an admin account, or to the `admin` role, needs an admin actor. The last admin is the
+  last **active** admin **with a password**: a pending admin does not count.
+- Resend and revoke work only for an account that was invited and has no password
+  (`user.invited_at` set, `password_hash` NULL). Reset needs a password. Reset and invitation tokens
+  need `is_active = 1` when issued and when used.
+- A token is 256 bits; the database keeps only its SHA-256 (`account_token`). It is single use, lives
+  1 h (reset) or 7 days (invite), and a new token ends the old one. A password change, `user:password`
+  and `user:rename` end every open token. A reset ends **all** sessions and does not sign in. An invite accept signs in.
+- With no usable SMTP relay (see [core-config-data.md](../config/core-config-data.md)) or no valid
+  `core/public_url`, invite, resend and admin reset answer `MAIL_NOT_CONFIGURED` (409). The mail goes
+  through a bounded pool; no free slot answers `MAIL_BUSY` (503) and stores nothing. A mail lost on a
+  restart is replaced by Resend (there is no outbox).
+- `password` on `POST /api/admin/users` and `PATCH /api/admin/users/<id>` is **deprecated**; the panel
+  never sends it. ROADMAP.md lists the removal (DECISIONS.md D-ACCOUNT-5).
+- The audit is one structured log line per event, with no table and no event
+  ([events.md](events.md#account-transitions-have-no-event)).
+
 ### Panel: Users → Roles
 
 Leaves: `admin.roles` to read, `admin.roles.create`, `admin.roles.edit` (PATCH and PUT resources),
 `admin.roles.delete`. The role list (`GET /api/admin/roles`) also answers `admin.users`,
-`admin.users.create` and `admin.users.edit`: the Users tab shows and picks a role by its label from it. A role that holds only `admin.roles` opens on the Roles tab.
+`admin.users.create`, `admin.users.edit` and `admin.users.invite`: the Users tab shows and picks a role by its label from it. A role that holds only `admin.roles` opens on the Roles tab.
 
 | Method | Path | Answer |
 |---|---|---|
@@ -248,7 +290,7 @@ not 403.
 
 A panel tool call (`POST /api/tools/{name}:invoke`) mints one single-use `user_session`
 capability for that call. Its lifetime is at most `core/auth/capability_ttl` and never more than
-what is left of the session. The toolbox then checks the capability and calls the `session`
+what is left of the session. The mint reads the session of the same user and needs it unrevoked (a revoked or expired session gets `401`), so a request that passed authentication before a reset mints nothing. The toolbox then checks the capability and calls the `session`
 checker, which re-reads the session and the user and computes the role's permitted tools **for
 the capability's scope**. Then it checks `is_enabled` for that scope. So:
 
@@ -487,6 +529,30 @@ always, the shared one only when the caller proved no identity**:
 | `launch` | sha256 of the launch cookie | `core/limits/max_requests_per_user` |
 | `user` | sha256 of the user id, added once the session resolves | `core/limits/max_requests_per_user` |
 
+The anonymous account routes add their own buckets (`rate_limit.count_within`, each with its own ceiling and window):
+
+| Route | Bucket | Key | Ceiling |
+| --- | --- | --- | --- |
+| `POST /api/password-reset/request` | `reset_ip` | the client address | 5 per hour |
+| `POST /api/password-reset/request` | `reset_address` | the submitted name | 5 per hour |
+| `POST /api/password-reset/confirm`, `POST /api/invitations/accept` | the `address` bucket | the client address | a refused token counts as a failed authentication, with or without a session cookie |
+| `POST /api/password-reset/confirm` | `reset_token` | the token hash | 10 per hour per token; 429 `RATE_LIMITED` |
+| `POST /api/invitations/accept` | `invite_token` | the token hash | 10 per hour per token; 429 `RATE_LIMITED` |
+| `POST /api/profile/password` | in-process login throttle | the user id | a wrong current password counts |
+
+A token that is not of the one shape we issue (43 URL-safe characters) is refused with 400 `TOKEN_INVALID` before any bucket or password work, and counts as a failed authentication of the client address.
+
+The reset request only checks these buckets and puts the name in a bounded queue (100). The lookup,
+the token and the mail run in a worker, so an existing and a missing account take the same path and
+give the same 202 answer. A full queue drops the request, logs it and still answers 202.
+
+**The client address.** Behind `proxy` every request has the proxy's socket address. `proxy` sets
+`X-Agento-Client-Ip` from the connection address and sends it with the static `X-Agento-Proxy-Auth`
+secret (`Caddyfile`, snippet `client_ip`; `strip_identity` drops a caller's copy first). `web` uses the
+header only with that secret, and only when it is an IP address; otherwise the socket peer stays
+(`server._client_ip`). This proves the proxy, not an identity, so it is not `_proxy_trusted` and
+exempts nothing. A caller cannot name its own bucket.
+
 A key is always a hash, never the credential, and never a username-plus-address composite. Two
 buckets are what makes evasion pointless in both directions: rotating the address does not
 evade the user bucket, and rotating the session token does not evade the address bucket.
@@ -595,13 +661,13 @@ and the database row of the instance language are read on each request.
 
 | Method | Path | Access | Answer |
 |---|---|---|---|
-| GET | `/api/panel/bootstrap` | anonymous | `{locale, version, messages: {panel: {…}}}`: the instance language and the sign-in texts only |
+| GET | `/api/panel/bootstrap` | anonymous | `{locale, version, can_reset, messages: {panel: {…}}}`: the instance language, whether a password reset can be mailed (`can_reset`: the relay and `core/public_url` are usable; the sign-in page shows "Forgot password" only then) and the sign-in texts |
 | GET | `/api/panel/i18n/<tag>` | session (`self`) | `{locale, version, messages, fallback}`; an unregistered tag is 404 |
 | PATCH | `/api/profile/locale` | session (`self`), CSRF | `{"ui_locale": "<tag>"}` (no other key) → `{ui_locale, locale}`; a tag that is not registered is 400 `LOCALE_UNSUPPORTED`; an `If-Match` header that is not the served catalog ETag is 409 `CATALOG_CHANGED` |
 
 - **`/api/panel/bootstrap` is the second route with no session** (the first is `POST /api/session`).
-  It uses the same code-only exemption, `auth="login"`: no manifest can set it. It answers the nine
-  keys of `i18n.LOGIN_KEYS` in the instance language, each with its English text when the language
+  It uses the same code-only exemption, `auth="login"`: no manifest can set it. It answers the
+  `login.*` keys of the panel catalog (`i18n.LOGIN_KEYS`) in the instance language, each with its English text when the language
   lacks it. It gives no module name, no module text, no user data and no config value other than the
   language tag. Its `version` is the hash of these sign-in texts only: a private module text or an
   override of another key does not change any byte of the answer. `web` makes the texts and their
@@ -618,6 +684,7 @@ and the database row of the instance language are read on each request.
   The handler gives only the `ETag`. `Sec12` writes the three security headers of every answer and
   drops a handler's value for them; this route is the only one with `Route.revalidates`, a
   code-only flag that changes `Cache-Control` on its 200 and 304. Its refusals are `no-store`.
+- **The language is set on the profile page** (`/profile`, a page and not a dialog; the user name in the header opens it), which also holds the password change form. Both use the routes above.
 - **`PATCH /api/profile/locale`** writes the caller's own account only: the user id comes from the
   session, and the body is exactly `{"ui_locale": "<tag>"}`: any other key (also `version`) is 400
   `INVALID_REQUEST`. There is no route that sets the language of another user. The caller may send
@@ -695,7 +762,15 @@ shows (`AUTH_INVALID_CREDENTIALS`, `AUTH_THROTTLED`) have their texts under `pan
 | `USERNAME_INVALID` | 400 |  | users |
 | `USERNAME_TAKEN` | 400 |  | users |
 | `USER_NOT_FOUND` | 404 |  | users |
-| `PASSWORD_INVALID` | 400 | `min`, `max` | users |
+| `PASSWORD_INVALID` | 400 | `min`, `max` | users, password change, reset, invite |
+| `PASSWORD_WRONG` | 400 |  | `POST /api/profile/password` (wrong current password) |
+| `TOKEN_INVALID` | 400 |  | reset confirm, invite accept (unknown, used, expired or ended token) |
+| `NOT_INVITED` | 409 |  | resend, revoke (not a pending invited account) |
+| `USER_INACTIVE` | 409 |  | invite, reset (account is deactivated) |
+| `MAIL_NOT_CONFIGURED` | 409 |  | invite, resend, admin reset |
+| `MAIL_BUSY` | 503 |  | invite, resend, admin reset |
+| `LAST_ADMIN` | 400 |  | role or `is_active` change, set role |
+| `ACCOUNT_IN_USE` | 409 |  | revoke an invitation of an account that other rows refer to |
 | `ROLE_UNKNOWN` | 400 |  | users, grants |
 | `ROLE_NOT_FOUND` | 404 |  | roles |
 | `ROLE_CODE_INVALID` | 400 |  | roles |

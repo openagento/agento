@@ -10,11 +10,12 @@ const TRANSPORT_PATH = path.resolve(__dirname, '../../modules/core/toolbox/email
 const EMAIL_PATH = path.resolve(__dirname, '../../modules/core/toolbox/email.js');
 
 let sendMailMock;
+let transportOpts;
 let statMock;
 
 function setupMocks() {
   vi.doMock(TRANSPORT_PATH, () => ({
-    createTransporter: () => ({ sendMail: sendMailMock }),
+    createTransporter: (opts) => { transportOpts = opts; return { sendMail: sendMailMock }; },
   }));
   vi.doMock('node:fs/promises', () => ({ stat: statMock }));
 }
@@ -225,5 +226,24 @@ describe('email_send tool', () => {
     expect(res.content[0].text).toMatch(/smtp_reply_to/);
     expect(sendMailMock).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith('email_send', 'ERROR', 'invalid core/smtp_reply_to');
+  });
+
+  it('requires verified TLS before login on every port except 465 (SEC-9)', async () => {
+    const { handler: send } = await buildHandler();
+    await send({ to: ['a@allowed.com'], subject: 's', body_html: '<p>x</p>' });
+    expect(transportOpts.requireTLS).toBe(true);
+    expect(transportOpts.secure).toBe(false);
+    const { handler: send465 } = await buildHandler({ smtp_port: '465' });
+    await send465({ to: ['a@allowed.com'], subject: 's', body_html: '<p>x</p>' });
+    expect(transportOpts.secure).toBe(true);
+    expect(transportOpts.requireTLS).toBe(false);
+  });
+
+  it('refuses a sender with a line break', async () => {
+    sendMailMock.mockClear();
+    const { handler: send } = await buildHandler({ smtp_from: 'a@test.com\r\nBcc: x@test.com' });
+    const out = await send({ to: ['a@allowed.com'], subject: 's', body_html: '<p>x</p>' });
+    expect(out.isError).toBe(true);
+    expect(sendMailMock).not.toHaveBeenCalled();
   });
 });

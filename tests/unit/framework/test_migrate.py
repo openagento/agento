@@ -233,6 +233,11 @@ class TestApplyMigration:
                       "('stub-in-test', 'Stub in test', 'stub in test', 1)", "('060_tool_catalog')"),
                      id="060-tool-catalog"),
         pytest.param(("ui_locale VARCHAR(35) NULL,", "('061_user_ui_locale')"), id="061-user-ui-locale"),
+        pytest.param(("invited_at DATETIME NULL,", "CREATE TABLE IF NOT EXISTS account_token (",
+                      "kind ENUM('reset','invite') NOT NULL,", "UNIQUE KEY uk_account_token_hash (token_hash)",
+                      "CONSTRAINT fk_account_token_user FOREIGN KEY (user_id)\n REFERENCES `user` (id) ON DELETE CASCADE",
+                      "('063_account_management')"),
+                     id="063-account-management"),
     ])
     def test_fresh_init_includes_the_migration_effect(self, needles):
         # Column alignment in the init DDL is cosmetic, so collapse runs of spaces.

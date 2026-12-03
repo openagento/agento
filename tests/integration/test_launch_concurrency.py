@@ -158,6 +158,7 @@ def test_sign_in_racing_a_revocation_leaves_no_live_session(conn, change):
 
 def test_update_user_applies_every_field_or_none(conn):
     admin = accounts.create_user(conn, "root", "admin", PASSWORD)
+    accounts.create_user(conn, "root2", "admin", PASSWORD)  # the last usable admin cannot demote itself
     alice = accounts.create_user(conn, "alice", "user", PASSWORD)
     with pytest.raises(accounts.AccessError):
         accounts.update_user(conn, alice.id, role="admin", password="short", actor=(admin.id, "admin"))
