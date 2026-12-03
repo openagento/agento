@@ -137,8 +137,9 @@ now fails the workspace build. A silently dropped permissions block is a deny-li
 operator believes is in place and is not. Remedy:
 
 ```bash
-agento config:get agent_view/claude/permissions --scope=agent_view --scope-id=<id>
-# then fix the JSON, or unset the value
+agento config:list agent_view/claude/permissions   # the value at every scope that sets it
+# then fix the JSON with config:set, or remove it:
+agento config:remove agent_view/claude/permissions --scope=agent_view --scope-id=<id>
 ```
 
 ## See also
