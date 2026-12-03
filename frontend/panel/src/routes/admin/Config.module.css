@@ -1,0 +1,8 @@
+/* A locked field (secret, operator only, read only) stays readable: the shared disabled colours are too pale. */
+.locked input:disabled,
+.locked textarea:disabled {
+  opacity: 1;
+  color: light-dark(var(--mantine-color-gray-8), var(--mantine-color-dark-0));
+  -webkit-text-fill-color: light-dark(var(--mantine-color-gray-8), var(--mantine-color-dark-0));
+  background: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-6));
+}

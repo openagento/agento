@@ -74,16 +74,13 @@ def test_telemetry_observer_records_unknown_count(saver):
 def test_alert_observer_sends_email_when_configured(monkeypatch):
     from agento.modules.app_monitor.src.constants import (
         CFG_ALERT_EMAIL_TO,
-        CFG_ALERT_SMTP_FROM,
-        CFG_ALERT_SMTP_HOST,
-        CFG_ALERT_SMTP_PORT,
         CFG_ALERT_SMTP_TLS,
     )
     monkeypatch.setattr(obs, "_config", lambda: {
         CFG_ALERT_EMAIL_TO: "ops@example.com",
-        CFG_ALERT_SMTP_HOST: "smtp.example.com",
-        CFG_ALERT_SMTP_PORT: 587,
-        CFG_ALERT_SMTP_FROM: "agento@example.com",
+        "alerts/smtp_host": "smtp.example.com",
+        "alerts/smtp_port": 587,
+        "alerts/smtp_from": "agento@example.com",
         CFG_ALERT_SMTP_TLS: False,
     })
 

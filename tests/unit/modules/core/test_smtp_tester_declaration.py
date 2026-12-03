@@ -28,6 +28,7 @@ def test_the_declaration_references_core_fields(system):
         "port": "{core/smtp_port}",
         "user": "{core/smtp_user}",
         "pass": "{core/smtp_pass}",
+        "starttls": "true",  # verified TLS before any credential, as framework/mail.py (SEC-9)
     }
 
 

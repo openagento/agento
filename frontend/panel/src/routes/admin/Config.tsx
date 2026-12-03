@@ -2,17 +2,19 @@
 // the picked module (or one of its tools) at the picked scope on the right, an editor per field.
 // `tester` is "" when the field declares none. A secret is never shown and never written here.
 import { useState } from "react";
+import { useMediaQuery } from "@mantine/hooks";
 import {
   Alert, Badge, Grid, Group, JsonInput, Modal, MultiSelect, NavLink, NumberInput, SegmentedControl, Select, Stack, Switch,
   Text, Textarea, TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useSearchParams } from "react-router";
-import { Pencil } from "lucide-react";
+import { Lock, Pencil } from "lucide-react";
 import { apiFetch, refreshDisplay, useErrorText, useMutation, useQuery, useQueryClient } from "@agento/api";
 import {
-  Button, ConfirmDialog, DataTable, EmptyState, ErrorState, IconAction, LoadingState, PageHeader, useLookup, useT, type Column, type Translate,
+  Button, Card, ConfirmDialog, DataTable, EmptyState, ErrorState, IconAction, LoadingState, PageHeader, useLookup, useT, type Column, type Translate,
 } from "@agento/ui";
+import css from "./Config.module.css";
 import { ScopePicker } from "./ScopePicker";
 import { useConfigWrite, useScope, whole } from "./shared";
 
@@ -20,6 +22,8 @@ export interface Field {
   path: string; label: string; description: string; type: string; source: string; editable: boolean;
   allowed_scopes: string[]; options: { value: string; label: string; label_key?: string }[] | null; tester: string;
   max_length: number | null; secret: boolean; is_set: boolean; value?: string | null;
+  /** Only the operator changes it (the CLI `config:set`): the API refuses a panel write or removal. */
+  operator_only?: boolean;
 }
 interface TestResult { status: "ok" | "fail" | "error" | "not_configured"; code?: string; message: string }
 
@@ -116,21 +120,22 @@ function Editor({ field, last, onClose, onRemove, onTested }: {
     },
     onError: (e) => notifications.show({ color: "red", message: errorText(e, "config.test.failed") }),
   });
-  const locked = field.secret || !field.editable;
+  const locked = field.secret || !field.editable || field.operator_only === true;
   return (
     <Stack gap="sm">
-      <Text size="sm"><code>{field.path}</code> · {field.type} · <Badge variant="light" color={SOURCE_COLOR[field.source] ?? "gray"}>{field.source}</Badge></Text>
+      <Text size="sm" component="div"><code>{field.path}</code> · {field.type} · <Badge variant="light" color={SOURCE_COLOR[field.source] ?? "gray"}>{field.source}</Badge></Text>
       {description && <Text size="sm" c="dimmed">{description}</Text>}
       {field.secret && <Alert color="gray" title={field.is_set ? t("config.secret.set") : t("config.secret.not_set")}>{t("config.secret.hint")}</Alert>}
-      {!field.secret && !field.editable && (
+      {!field.secret && field.operator_only && <Alert color="gray">{t("config.operator_only")}</Alert>}
+      {!field.secret && !field.operator_only && !field.editable && (
         <Alert color="yellow">{t("config.read_only", { scopes: field.allowed_scopes.join(", ") || t("config.no_scope") })}</Alert>
       )}
-      <FieldInput field={field} value={value} onChange={setValue} disabled={locked} />
-      {last && <Text size="sm">{t("config.test.last")} <Badge variant="light" color={TEST_COLOR[last.status]}>{testTexts(t)[last.status].status}</Badge> {testMessage(field, last)}</Text>}
+      <div className={css.locked}><FieldInput field={field} value={value} onChange={setValue} disabled={locked} /></div>
+      {last && <Text size="sm" component="div">{t("config.test.last")} <Badge variant="light" color={TEST_COLOR[last.status]}>{testTexts(t)[last.status].status}</Badge> {testMessage(field, last)}</Text>}
       <Group justify="space-between">
         <Group gap="xs">
           {field.tester && <Button disabled={test.isPending} onClick={() => test.mutate()}>{t("config.test.run")}</Button>}
-          {field.source === "db" && !field.secret && <Button variant="danger" onClick={onRemove}>{t("config.remove_override")}</Button>}
+          {field.source === "db" && !field.secret && !field.operator_only && <Button variant="danger" onClick={onRemove}>{t("config.remove_override")}</Button>}
         </Group>
         <Group gap="xs">
           <Button onClick={onClose}>{t("action.cancel")}</Button>
@@ -150,6 +155,7 @@ function Fields({ module, tool }: { module: string; tool: string | null }) {
   const [editing, setEditing] = useState<Field | null>(null);
   const [removing, setRemoving] = useState<Field | null>(null);
   const [last, setLast] = useState<Record<string, TestResult>>({});
+  const narrow = useMediaQuery("(max-width: 640px)") ?? false;
   const t = useT("panel");
   const texts = useManifestTexts();
   const errorText = useErrorText("panel");
@@ -171,15 +177,18 @@ function Fields({ module, tool }: { module: string; tool: string | null }) {
     && (only === "all" || f.source === "db")
     && (!needle || `${f.path} ${texts.label(f)}`.toLowerCase().includes(needle)));
   const columns: Column<Field>[] = [
-    { id: "field", header: t("config.column.field"), sortValue: (f) => f.path, cell: (f) => (
+    { id: "field", header: t("config.column.field"), prose: true, sortValue: (f) => f.path, cell: (f) => (
       <div><Text size="sm" fw={500}>{texts.label(f)}</Text><Text size="xs" c="dimmed"><code>{f.path}</code></Text></div>
     ) },
     { id: "value", header: t("config.column.value"), cell: (f) => (f.secret
       ? <Text size="sm">{f.is_set ? t("config.secret.set") : t("config.secret.not_set")}</Text>
-      : <Text size="sm" lineClamp={1} style={{ overflowWrap: "anywhere" }}>{f.value ? f.value : "—"}</Text>) },
+      : <Text size="sm" lineClamp={2} miw={200} title={f.value || undefined} style={{ overflowWrap: "anywhere" }}>{f.value ? f.value : "—"}</Text>) },
     { id: "source", header: t("config.column.source"), sortValue: (f) => f.source,
       cell: (f) => whole(<Badge variant="light" color={SOURCE_COLOR[f.source] ?? "gray"}>{f.source}</Badge>) },
-    { id: "actions", header: t("config.column.actions"), cell: (f) => <IconAction label={t("action.edit")} icon={<Pencil size={16} />} onClick={() => setEditing(f)} /> },
+    { id: "actions", header: t("config.column.actions"), cell: (f) => (f.operator_only && !f.secret
+      // Only the operator changes it (the CLI): a lock, with the note as its title, not a pencil.
+      ? <IconAction label={t("config.operator_only")} icon={<Lock size={16} />} onClick={() => setEditing(f)} />
+      : <IconAction label={t("action.edit")} icon={<Pencil size={16} />} onClick={() => setEditing(f)} />) },
   ];
   return (
     <Stack gap="sm">
@@ -188,9 +197,34 @@ function Fields({ module, tool }: { module: string; tool: string | null }) {
         <SegmentedControl aria-label={t("config.show.label")} value={only} onChange={setOnly}
           data={[{ value: "all", label: t("config.show.all") }, { value: "overrides", label: t("config.show.overrides") }]} />
       </Group>
-      <DataTable caption={t("config.caption", { name: tool ?? module })} columns={columns} rows={rows} rowKey={(f) => f.path} onRowActivate={setEditing}
-        loading={fields.isPending} error={fields.error ? errorText(fields.error, "config.load_failed") : null} onRetry={() => void fields.refetch()}
-        emptyTitle={t("config.no_fields")} />
+      {narrow ? (
+        // A phone has no room for four columns: one card for each field, with the same value, source and action.
+        fields.isPending ? <LoadingState />
+          : fields.error ? <ErrorState message={errorText(fields.error, "config.load_failed")} onRetry={() => void fields.refetch()} />
+            : !rows?.length ? <EmptyState title={t("config.no_fields")} />
+              : (
+                <ul className="ag-stack" aria-label={t("config.caption", { name: tool ?? module })} style={{ listStyle: "none", margin: 0, padding: 0 }}>
+                  {rows.map((f) => (
+                    <li key={f.path}>
+                      <Card>
+                        <div className="ag-stack">
+                          <Group justify="space-between" wrap="nowrap" align="flex-start">
+                            <div style={{ minWidth: 0 }}>{columns[0].cell(f)}</div>
+                            {columns[3].cell(f)}
+                          </Group>
+                          {columns[1].cell(f)}
+                          <div>{columns[2].cell(f)}</div>
+                        </div>
+                      </Card>
+                    </li>
+                  ))}
+                </ul>
+              )
+      ) : (
+        <DataTable caption={t("config.caption", { name: tool ?? module })} columns={columns} rows={rows} rowKey={(f) => f.path} onRowActivate={setEditing}
+          loading={fields.isPending} error={fields.error ? errorText(fields.error, "config.load_failed") : null} onRetry={() => void fields.refetch()}
+          emptyTitle={t("config.no_fields")} />
+      )}
       <Modal opened={editing !== null} onClose={() => setEditing(null)} title={editing ? texts.label(editing) : ""} size="lg" centered
         closeButtonProps={{ "aria-label": t("action.close") }}>
         {editing && (

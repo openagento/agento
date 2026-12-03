@@ -42,9 +42,11 @@ REQUIRED_MANIFEST_FIELDS = {"name", "version", "description"}
 FULL_ACCESS_TOOL_NAME_SUFFIXES = {"mysql_root": "_root"}
 RESERVED_TOOL_NAME_SUFFIXES = frozenset(FULL_ACCESS_TOOL_NAME_SUFFIXES.values())
 VALID_FIELD_TYPES = {"string", "integer", "boolean", "obscure", "select", "multiselect", "json", "textarea"}
-# The only `access` value that means anything. Every other spelling is a typo, and a typo
+# The only `access` values that mean anything. Every other spelling is a typo, and a typo
 # here reads as "unrestricted" — the field the author meant to hide becomes resolvable.
-VALID_ACCESS_VALUES = {"toolbox_only"}
+# `operator_only`: the panel never sets or deletes the field (a value that picks where account mail
+# and its tokens go); `config:set` still can (SEC-7).
+VALID_ACCESS_VALUES = {"toolbox_only", "operator_only"}
 # A tool registered by `server.tool('<name>', …)` in a module's toolbox JS but absent from
 # module.json `tools[]` is invisible on the admin Tools screen and in `tool:list` (both
 # enumerate manifests only), so its `tools/<name>/is_enabled` key can never be flipped there.
@@ -419,6 +421,23 @@ def validate_config_defaults(module_dir: Path) -> list[str]:
         error = numeric_bound_error(field_name, field_def, config[field_name])
         if error is not None:
             errors.append(f"config.json: {error}")
+    return errors
+
+
+_LEGACY_PATH_FORM = re.compile(r"[a-z0-9_-]+(?:/[a-z0-9_-]+)+", re.IGNORECASE)
+
+
+def _legacy_paths_errors(module_name: str, field_name: str, value: object) -> list[str]:
+    """`legacy_paths`: the other-module config paths a field replaces, read by the framework (CODE-5)."""
+    where = f"system.json: field '{field_name}' legacy_paths"
+    if not isinstance(value, list) or not value:
+        return [f"{where} must be a non-empty list of 'module/path' strings"]
+    errors = []
+    for path in value:
+        if not isinstance(path, str) or not _LEGACY_PATH_FORM.fullmatch(path):
+            errors.append(f"{where} entry {path!r} is not a 'module/path' string")
+        elif path.split("/", 1)[0] == module_name:
+            errors.append(f"{where} entry {path!r} names the module itself")
     return errors
 
 
@@ -1050,6 +1069,8 @@ def _validate_module(module_dir: Path, dirs: dict[str, Path] | None = None) -> t
                             f"system.json: field '{field_name}' sets review_fingerprint on an obscure or "
                             "toolbox_only field"
                         )
+                if "legacy_paths" in field_def:
+                    errors.extend(_legacy_paths_errors(module_dir.name, field_name, field_def["legacy_paths"]))
                 if "allowEnv" in field_def and not isinstance(field_def["allowEnv"], bool):
                     errors.append(
                         f"system.json: field '{field_name}' has non-boolean allowEnv "

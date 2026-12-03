@@ -14,7 +14,7 @@ type Answer = unknown | ((body: unknown, url: URL) => unknown);
 
 export const ALL_LEAVES = [
   "admin.dashboard", "admin.jobs", "admin.agents", "admin.credentials", "admin.credentials.create", "admin.credentials.edit", "admin.tools", "admin.tools.classify",
-  "admin.skills", "admin.config", "admin.config.edit", "admin.users", "admin.users.create", "admin.users.edit",
+  "admin.skills", "admin.config", "admin.config.edit", "admin.users", "admin.users.create", "admin.users.edit", "admin.users.invite",
   "admin.roles", "admin.roles.create", "admin.roles.edit", "admin.roles.delete",
   "versioned_artifacts", "versioned_artifacts.publish", "versioned_artifacts.delete",
 ];
@@ -49,8 +49,8 @@ export function builtInMessages(tag: string): Messages {
   }));
 }
 
-export const servedBootstrap = (tag: string, version = CATALOG_VERSION) => ({
-  locale: tag, version,
+export const servedBootstrap = (tag: string, canReset = false, version = CATALOG_VERSION) => ({
+  locale: tag, version, can_reset: canReset,
   messages: { panel: Object.fromEntries(Object.entries(builtInMessages(tag).panel).filter(([key]) => key.startsWith("login."))) },
 });
 

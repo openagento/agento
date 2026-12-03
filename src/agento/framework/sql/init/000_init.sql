@@ -337,6 +337,8 @@ CREATE TABLE IF NOT EXISTS `user` (
     -- No default: every user is given a role on purpose.
     role          VARCHAR(16)  NOT NULL,
     ui_locale     VARCHAR(35)  NULL,
+    -- Set only by an invitation (063): the provenance of a pending account.
+    invited_at    DATETIME     NULL,
     is_active     TINYINT(1)   NOT NULL DEFAULT 1,
     created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -347,6 +349,22 @@ CREATE TABLE IF NOT EXISTS `user` (
 -- 056: declared here because `user` is created after `schedule`.
 ALTER TABLE schedule ADD CONSTRAINT fk_schedule_owner_user
     FOREIGN KEY (owner_user_id) REFERENCES `user`(id) ON DELETE CASCADE;
+
+-- One-time tokens of a password reset and an invitation (063). Hashes only.
+CREATE TABLE IF NOT EXISTS account_token (
+    id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id     INT UNSIGNED NOT NULL,
+    kind        ENUM('reset','invite') NOT NULL,
+    token_hash  CHAR(64)     NOT NULL,
+    expires_at  DATETIME     NOT NULL,
+    used_at     DATETIME     NULL,
+    created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_account_token_hash (token_hash),
+    KEY idx_account_token_user (user_id),
+    KEY idx_account_token_expires (expires_at),
+    CONSTRAINT fk_account_token_user FOREIGN KEY (user_id)
+        REFERENCES `user` (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Panel sessions behind the __Host- cookie (E1.5, PRD E2 §4.2). Hashes only.
 CREATE TABLE IF NOT EXISTS session (
@@ -622,4 +640,5 @@ INSERT INTO schema_migration (version) VALUES
     ('059_job_search_index'),
     ('060_tool_catalog'),
     ('061_user_ui_locale'),
-    ('062_credential_login_register');
+    ('062_credential_login_register'),
+    ('063_account_management');

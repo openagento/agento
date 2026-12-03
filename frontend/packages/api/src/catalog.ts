@@ -4,8 +4,9 @@ import { apiFetch, type ApiOptions } from "./apiFetch";
 import { ApiError } from "./errors";
 import { isLanguageTag, isRecord, shaped } from "./shape";
 
-/** `fallback`: the English messages for the keys `messages` lacks. The login answer has none. */
-export interface ServedCatalog { locale: string; version: string; messages: Messages; fallback?: Messages }
+/** `fallback`: the English messages for the keys `messages` lacks. The login answer has none.
+ *  `can_reset`: only the bootstrap answer has it: this install can mail a password-reset link. */
+export interface ServedCatalog { locale: string; version: string; messages: Messages; fallback?: Messages; can_reset?: boolean }
 
 function isMessages(value: unknown): value is Messages {
   if (!isRecord(value)) return false;
@@ -18,7 +19,8 @@ function isMessages(value: unknown): value is Messages {
 
 const isServedCatalog = (body: unknown): body is ServedCatalog =>
   isRecord(body) && isLanguageTag(body.locale) && typeof body.version === "string"
-  && isMessages(body.messages) && (body.fallback === undefined || isMessages(body.fallback));
+  && isMessages(body.messages) && (body.fallback === undefined || isMessages(body.fallback))
+  && (body.can_reset === undefined || typeof body.can_reset === "boolean");
 
 /** The one reader of a catalog answer. An answer that is not a catalog fails as a failed read does. */
 const served = async (path: string, options: ApiOptions) => shaped(await apiFetch(path, options), isServedCatalog);

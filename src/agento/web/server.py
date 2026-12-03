@@ -13,6 +13,7 @@ front of the router; handlers stay `api.Request` -> `api.Response` in the thread
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import os
 import sys
@@ -43,6 +44,20 @@ def _from_proxy(given: str) -> bool:
     except OSError:
         return False
     return bool(secret) and hmac.compare_digest(given.encode(), secret.encode())
+
+
+def _client_ip(headers, peer: str | None) -> str | None:
+    """The address of the browser, as `proxy` saw it (SEC-12). Trusted only with the proxy secret,
+    which is why a caller cannot name its own bucket. This proves the proxy, not an identity, so it
+    is not `_proxy_trusted` and exempts nothing. Without the secret, or with a value that is no
+    address, the socket peer stays."""
+    given = headers.get("X-Agento-Client-Ip")
+    if given and _from_proxy(headers.get("X-Agento-Proxy-Auth", "")):
+        try:
+            return str(ipaddress.ip_address(given.strip()))
+        except ValueError:
+            pass
+    return peer
 
 
 _WRITES = ("POST", "PUT", "PATCH", "DELETE")
@@ -122,6 +137,8 @@ class Call:
         self.headers = Headers(scope=scope)
         self.cookies = security.parse_cookies(self.headers.get("Cookie"))
         self.client_address = scope.get("client")
+        self.client_ip = _client_ip(self.headers, self.client_address[0] if self.client_address else None)
+        self._rejected = False
         self._conn = None
         self._buckets: list = []
         # The PROXY proving itself says nothing about WHO calls through it, so it has a field
@@ -158,7 +175,7 @@ class Call:
             return None
         launch_token = next(iter(security.launch_cookies(self.cookies).values()), None)
         self._buckets = rate_limit.request_buckets(
-            address=self.client_address[0] if self.client_address else None,
+            address=self.client_ip,
             session_token=self.cookies.get(security.SESSION_COOKIE),
             launch_token=launch_token,
         )
@@ -230,13 +247,16 @@ class Call:
             # keep_blank_values: `?after=` is present-but-empty, and the route answers 400.
             # Reversed before dict(): `Request.query` documents the FIRST of a repeat.
             query=dict(reversed(parse_qsl(self.query, keep_blank_values=True))),
+            client_ip=self.client_ip,
         )
         if route.json_body:
             try:
                 req.json = json.loads(body)
             except ValueError:
                 return api.error(400, "invalid JSON", code="INVALID_REQUEST")
-        return self._run(route.handler, req, session=route.auth == "session", write=write, route_acl=route.acl)
+        resp = self._run(route.handler, req, session=route.auth == "session", write=write, route_acl=route.acl)
+        self._rejected = req.rejected
+        return resp
 
     def _internal(self, handler, body: bytes):
         return self._run(handler, api.Request(
@@ -272,7 +292,8 @@ class Call:
         False when it could NOT be counted: the caller then gets 503, because an uncounted
         failure is a free guess. An authenticated caller's 403 is authorization, not counted.
         """
-        if status not in (401, 403) or self._authenticated or not self._buckets:
+        # A refused one-time token (reset, invitation) is a failed authentication of this client too.
+        if not (status in (401, 403) or self._rejected) or self._authenticated or not self._buckets:
             return True
         if self._proxy_trusted and not self._launch_presented:
             # The proxy asks for every request it forwards; with no launch cookie nothing was

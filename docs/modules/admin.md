@@ -40,7 +40,7 @@ account, and of each account that has no stored language. `web` reads it at the 
 (ENV `CONFIG__ADMIN__LOCALE__LANGUAGE` → DB → `config.json`). A value that the language registry
 does not have gives `en`.
 
-- A user sets the language of the own account in the profile dialog, which the user name in the panel header opens (`PATCH /api/profile/locale`).
+- A user sets the language of the own account on the profile page (`/profile`), which the user name in the panel header opens (`PATCH /api/profile/locale`).
   The account keeps it in `user.ui_locale`, and it wins over the instance language.
 - `user:create` stores the instance language in the new account.
 - `setup:upgrade` stores the instance language in each account that has none (after the SQL

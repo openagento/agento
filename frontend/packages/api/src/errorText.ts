@@ -20,7 +20,8 @@ function errorReason(e: unknown): string | undefined {
   return typeof reason === "string" ? reason : undefined;
 }
 
-function errorParams(e: unknown): MessageParams | undefined {
+/** The `params` of an API refusal (text holes such as `{min}`); only strings and numbers. */
+export function errorParams(e: unknown): MessageParams | undefined {
   const params = codedBody(e)?.params;
   if (typeof params !== "object" || params === null) return undefined;
   return Object.fromEntries(Object.entries(params).filter(([, v]) => typeof v === "string" || typeof v === "number"));

@@ -50,7 +50,7 @@ def _revoked(conn, user_id):
         return s, cur.fetchone()["revoked_at"] is not None
 
 
-@pytest.mark.parametrize("name", ["Admin", "a b", "x" * 65, "-lead", "", "zażółć"])
+@pytest.mark.parametrize("name", ["Admin", "a b", "x" * 192, "-lead", "A@b.com", "a b@c.com", "", "zażółć"])
 def test_create_user_rejects_bad_username(conn, name):
     with pytest.raises(AccessError):
         accounts.create_user(conn, name, "user", PASSWORD)
@@ -93,17 +93,18 @@ def test_set_role_revokes_only_that_users_sessions_and_launches(conn, scopes):
     assert _revoked(conn, bob.id) == (False, False)
 
 
-def test_set_password_revokes_sessions(conn, scopes):
+def test_set_password_revokes_sessions_and_launches(conn, scopes):
     alice = accounts.create_user(conn, "alice", "user", PASSWORD)
     _session_and_launch(conn, alice.id, scopes["ws1"])
     accounts.set_password(conn, alice.id, "another long password")
-    assert _revoked(conn, alice.id) == (True, False)
+    assert _revoked(conn, alice.id) == (True, True)  # a launch is a bearer too (SEC-7)
     assert accounts.authenticate(conn, "alice", "another long password") == alice
 
 
 def test_actor_must_be_active_with_the_role_the_route_check_saw(conn):
     admin = accounts.create_user(conn, "root", "admin", PASSWORD)
     plain = accounts.create_user(conn, "alice", "user", PASSWORD)
+    accounts.create_user(conn, "boss", "admin", PASSWORD)  # a second usable admin, so root may be demoted
     with pytest.raises(AccessError, match="not allowed"):
         accounts.create_user(conn, "bob", "user", PASSWORD, actor=(plain.id, "admin"))  # stale role
     accounts.set_role(conn, admin.id, "user")
@@ -119,6 +120,7 @@ def test_actor_must_be_active_with_the_role_the_route_check_saw(conn):
 def test_only_admin_touches_an_admin_account(conn):
     """SEC-7: a role holding the Users leaves edits user accounts, never an admin's."""
     accounts.create_role(conn, "support", "Support")
+    accounts.set_role_grants(conn, "support", tools=[], operations=["admin.users.edit", "admin.users.create"])
     admin = accounts.create_user(conn, "root", "admin", PASSWORD)
     sam = accounts.create_user(conn, "sam", "support", PASSWORD)
     alice = accounts.create_user(conn, "alice", "user", PASSWORD)

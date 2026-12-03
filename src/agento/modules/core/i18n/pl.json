@@ -1,5 +1,6 @@
 {
   "module.title": "Rdzeń",
+  "config.public_url.label": "Publiczny adres panelu (origin https, taki sam jak origin panelu; poczta kont go wymaga)",
   "config.timezone.label": "Strefa czasowa IANA (np. America/New_York)",
   "config.sql_timeout_seconds.label": "Limit czasu zapytania SQL (sekundy)",
   "config.sql_lock_wait_timeout_seconds.label": "Limit czasu oczekiwania na blokadę po stronie serwera SQL (sekundy)",

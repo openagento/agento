@@ -216,6 +216,16 @@ def check(conn, buckets: list[Bucket], *,
     return Decision(True, shared_refusal, shared_refusal)
 
 
+def count_within(conn, bucket_: Bucket, *, limit: int, window_seconds: int,
+                 cfg: dict[str, int] | None = None) -> Decision:
+    """Count one attempt on a bucket with its own ceiling and window (for example 5 per hour).
+    The bucket is shared, so the answer is for the route that asked, not for the listener."""
+    cfg = cfg or limits(conn)
+    count, held, retry_after = _touch(conn, bucket_, {**cfg, "window_seconds": window_seconds})
+    conn.commit()
+    return Decision(not held and count <= limit, retry_after)
+
+
 def count_identity(conn, user_id: int, *, cfg: dict[str, int] | None = None) -> Decision:
     """Count the request on the resolved user's bucket, once the session has resolved.
 

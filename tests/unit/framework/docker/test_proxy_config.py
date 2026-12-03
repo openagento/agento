@@ -58,7 +58,8 @@ def test_proxy_secret_is_set_only_inside_forward_auth():
     uses = [(stack, s) for stack, s in _blocks() if "X-Agento-Proxy-Auth" in s]
     assert uses
     for stack, _ in uses:
-        assert stack[-1].startswith("forward_auth "), stack
+        # The one other place is the client_ip snippet that web reads the browser address from.
+        assert stack[-1].startswith("forward_auth ") or stack == ["(client_ip)"], stack
 
 
 def test_every_site_strips_caller_identity_and_logs_through_the_filter():
@@ -82,14 +83,14 @@ def test_every_forward_auth_runs_after_the_strip_and_before_any_rewrite():
 
 def test_panel_hides_internal_paths_before_proxying_to_web():
     body = _sites()["{$AGENTO_PANEL_HOST}"]
-    assert body.index("handle /internal/* {") < body.index("reverse_proxy web:8000")
+    assert body.index("handle /internal/* {") < body.index("reverse_proxy web:8000 {")
     assert body[body.index("handle /internal/* {") + 1] == "respond 404"
 
 
 def test_panel_sends_only_api_and_health_to_web_and_serves_the_rest_statically():
     blocks = _blocks()
     panel = "{$AGENTO_PANEL_HOST}"
-    to_web = [stack[1] for stack, s in blocks if s == "reverse_proxy web:8000" and stack[0] == panel]
+    to_web = [stack[1] for stack, s in blocks if s == "reverse_proxy web:8000 {" and stack[0] == panel]
     assert to_web == ["handle /api/*", "handle /health"]
     shell = [s for stack, s in blocks if stack == [panel, "handle"]]
     assert shell == ["root * /srv/panel", 'header Cache-Control "no-store"', "try_files {path} /index.html", "file_server"]
@@ -219,5 +220,16 @@ def test_the_panel_api_gets_every_request_header_but_the_identity_ones():
     panel = "{$AGENTO_PANEL_HOST}"
     removed = {s.removeprefix("request_header -") for _stack, s in blocks if s.startswith("request_header")}
     assert removed == {"X-Agento-*", "X-Forwarded-User", "X-Remote-User", "Remote-User", "X-Agento-Upstream-Path"}
-    assert [s for stack, s in blocks if stack == [panel, "handle /api/*"]] == ["reverse_proxy web:8000"]
+    assert [s for stack, s in blocks if stack == [panel, "handle /api/*"]] == ["reverse_proxy web:8000 {"]
+    assert [s for stack, s in blocks if stack == [panel, "handle /api/*", "reverse_proxy web:8000"]] == ["import client_ip"]
     assert not [s for stack, s in blocks if stack[:1] == [panel] and s.startswith(("header_up", "header_down"))]
+
+
+def test_web_gets_the_client_address_with_the_proxy_secret_on_every_route_to_it():
+    """SEC-12: web keys its limiter on the browser's address, trusted only with the secret."""
+    snippet = [s for stack, s in _blocks() if stack == ["(client_ip)"]]
+    assert snippet == ["header_up X-Agento-Proxy-Auth {$AGENTO_PROXY_SECRET}",
+                       "header_up X-Agento-Client-Ip {http.request.remote.host}"]
+    routes = [stack for stack, s in _blocks() if s == "reverse_proxy web:8000 {"]
+    imports = [stack for stack, s in _blocks() if s == "import client_ip"]
+    assert routes and sorted(imports) == sorted([*s, "reverse_proxy web:8000"] for s in routes)

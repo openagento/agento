@@ -126,21 +126,23 @@ export async function refreshDisplay(): Promise<void> {
   }
 }
 
-/** The one write that has no CSRF token yet. Not exported from the package: only
- *  `login()` can send it (the backend exempts only `POST /api/session` from CSRF). */
-async function sendLogin(username: string, password: string): Promise<SessionBody> {
-  const res = await fetch("/api/session", {
+/** A write that has no CSRF token yet, because no session exists: sign-in, the two password-reset
+ *  calls and the invitation. Not exported from the package: only the functions below send it
+ *  (the backend exempts only these routes from CSRF). A token or a password goes in the body only. */
+async function sendAnonymous(path: string, json: unknown, signal?: AbortSignal): Promise<unknown> {
+  const res = await fetch(path, {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify(json),
+    signal,
   });
   const body: unknown = await res.json().catch(() => null);
   if (!res.ok) {
     const retry = Number(res.headers.get("Retry-After"));
     throw new ApiError(res.status, isRecord(body) && typeof body.error === "string" ? body.error : res.statusText, Number.isFinite(retry) && retry > 0 ? retry : undefined, body ?? undefined);
   }
-  return shaped(body, isSessionBody);
+  return body;
 }
 
 /** The longest wait for the answer of the logout request. The next sign-in waits for it, and the
@@ -154,14 +156,33 @@ export const LOGOUT_DEADLINE_MS = 5000;
  *  before this settles. */
 let pendingLogout: Promise<void> = Promise.resolve();
 
-export async function login(username: string, password: string): Promise<User> {
+/** Ends any session, sends one anonymous POST that answers with a new session, and adopts it. */
+async function startSession(path: string, json: unknown, signal?: AbortSignal): Promise<User> {
   endSession();
   const at = epoch;
   await pendingLogout;
   if (at !== epoch) throw new ApiError(409, "the session changed");
-  const body = await sendLogin(username, password);
+  const body = shaped(await sendAnonymous(path, json, signal), isSessionBody);
+  // A cancelled attempt (the page took another link) adopts no session.
+  if (signal?.aborted) throw new ApiError(409, "the attempt was cancelled");
   if (at !== epoch) throw new ApiError(409, "the session changed");
   return adopt(body);
+}
+
+export const login = (username: string, password: string) => startSession("/api/session", { username, password });
+
+/** `POST /api/invitations/accept`: sets the first password and signs the user in, as `login` does. */
+export const acceptInvitation = (token: string, password: string, signal?: AbortSignal) =>
+  startSession("/api/invitations/accept", { token, password }, signal);
+
+/** `POST /api/password-reset/request`: the answer is always the same, so it says nothing about the address. */
+export async function requestPasswordReset(username: string): Promise<void> {
+  await sendAnonymous("/api/password-reset/request", { username });
+}
+
+/** `POST /api/password-reset/confirm`: no sign-in follows; the user signs in with the new password. */
+export async function confirmPasswordReset(token: string, password: string, signal?: AbortSignal): Promise<void> {
+  await sendAnonymous("/api/password-reset/confirm", { token, password }, signal);
 }
 
 /** Ends the session it was called in, when the server confirmed the end (2xx) or says that the

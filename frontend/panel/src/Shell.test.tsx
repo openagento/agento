@@ -29,6 +29,13 @@ describe("the Administration nav group", () => {
     expect(screen.getAllByRole("link").map((a) => a.textContent)).toEqual(["Jobs", "Users"]);
   });
 
+  it.each([["admin.users.invite", true], ["admin.users", true], ["admin.dashboard", false]])(
+    "the Users entry for the leaf %s is shown: %s", async (leaf, shown) => {
+      await stubApi({}, ["admin.jobs", leaf]);
+      renderAt("/", <AdminNav onNavigate={() => {}} />);
+      expect(screen.getAllByRole("link").map((a) => a.textContent).includes("Users")).toBe(shown);
+    });
+
   it("opens Users for a role that holds only Roles", async () => {
     await stubApi({}, ["admin.roles"]);
     renderAt("/", <AdminNav onNavigate={() => {}} />);
@@ -59,7 +66,8 @@ describe("the panel frame in Polish", () => {
     expect(screen.getByRole("navigation", { name: "Główna" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Strona główna" })).toHaveAttribute("href", "/");
     expect(screen.getByRole("button", { name: "Wyloguj się" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "ann: Twój profil" })).toHaveAttribute("aria-haspopup", "dialog");
+    expect(screen.getByRole("button", { name: "ann: Twój profil" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Profil" })).toHaveAttribute("href", "/profile");
   });
 
   it("a module's nav item reads `<module>:nav.<route path>`, and keeps the module's own text with no such key", async () => {

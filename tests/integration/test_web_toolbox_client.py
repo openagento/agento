@@ -84,6 +84,38 @@ def test_toolbox_unreachable_is_503(conn, scope, session, side_effect):
     assert result.status == 503
 
 
+def test_revoked_session_mints_nothing(conn, scope, session):
+    sessions.revoke_session(conn, session.id)
+    result = invoke_tool(conn, session, "versioned_artifact_get_current", {}, workspace_id=scope[0],
+                         agent_view_id=scope[1])
+    assert result.status == 401
+    with conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) AS n FROM toolbox_capability WHERE kind = 'user_session'")
+        assert cur.fetchone()["n"] == 0
+
+
+@respx.mock
+def test_a_revoke_committed_after_the_snapshot_mints_nothing(scope, session):
+    """The request connection already holds a snapshot that shows the session live; a reset commits
+    the revoke on ANOTHER connection; the mint must still refuse (SEC-7)."""
+    request = _test_connection(autocommit=False)
+    other = _test_connection(autocommit=True)
+    try:
+        with request.cursor() as cur:
+            cur.execute("SELECT revoked_at FROM session WHERE id = %s", (session.id,))  # opens the snapshot
+            assert cur.fetchone()["revoked_at"] is None
+        sessions.revoke_session(other, session.id)
+        result = invoke_tool(request, session, "versioned_artifact_get_current", {}, workspace_id=scope[0],
+                             agent_view_id=scope[1])
+        assert result.status == 401
+        with other.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS n FROM toolbox_capability WHERE kind = 'user_session'")
+            assert cur.fetchone()["n"] == 0
+    finally:
+        request.close()
+        other.close()
+
+
 def test_expired_session_mints_nothing(conn, scope, session):
     with conn.cursor() as cur:
         cur.execute("UPDATE session SET expires_at = NOW() - INTERVAL 1 SECOND WHERE id = %s", (session.id,))

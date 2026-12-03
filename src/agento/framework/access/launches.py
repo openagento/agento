@@ -16,7 +16,7 @@ from datetime import datetime
 
 from ..auth_context import resolve_auth_ttls
 from ..toolbox_capability import token_hash
-from .accounts import AccessError, User, _in_transaction, _lock_users, has_operation
+from .accounts import AccessError, User, _in_transaction, _lock_users, has_operation, require_live_session
 
 NO_MANIFEST_FINGERPRINT = hashlib.sha256(b"").hexdigest()
 EXCHANGE_TTL_SECONDS = 30
@@ -110,12 +110,14 @@ def retention_lock(conn, artifact_code: str):
 def create_launch(conn, user: User, *, workspace_id: int, agent_view_id: int | None,
                   artifact_code: str, version_id: str,
                   allowed_actions: list[str] | tuple[str, ...] = (),
-                  authorize=None) -> tuple[Launch, str]:
+                  authorize=None, session_id: str | None = None) -> tuple[Launch, str]:
     """Return the launch and its raw exchange code; the code is never stored.
 
     No actions is a files-only launch; miniapps passes the approved actions. ``authorize(user)``
     is the caller's own check, run inside this transaction with the user as stored now (the
-    locked row's role, not the session's); it raises to refuse.
+    locked row's role, not the session's); it raises to refuse. ``session_id`` is the panel
+    request's session: it must still be live under the user lock, so a request that passed
+    authentication before a reset cannot launch after it (SEC-7). The CLI has no session.
     """
     ttl = resolve_auth_ttls(conn, workspace_id)["launch_max_ttl"]
     cap = max_concurrent(conn, workspace_id)
@@ -127,6 +129,8 @@ def create_launch(conn, user: User, *, workspace_id: int, agent_view_id: int | N
         row = _lock_users(cur, "id = %s", (user.id,)).get(user.id)
         if not row or not row["is_active"]:
             raise AccessError("not allowed", code="FORBIDDEN")
+        if session_id is not None:
+            require_live_session(cur, user.id, session_id)
         # The authorization that counts: inside the locked transaction, with the stored role
         # (admin holds every launch, D-MINIAPP-3; a demotion since sign-in is seen here).
         if not (row["role"] == "admin"

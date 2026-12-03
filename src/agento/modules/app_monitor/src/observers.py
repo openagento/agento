@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 
+from agento.framework import mail
 from agento.framework.bootstrap import get_module_config
 from agento.framework.database_config import DatabaseConfig
 from agento.framework.db import get_connection, pooled
@@ -40,18 +41,12 @@ from agento.framework.toolbox_capability import KIND_MCP_JOB
 
 from .constants import (
     CFG_ALERT_EMAIL_TO,
-    CFG_ALERT_SMTP_FROM,
-    CFG_ALERT_SMTP_HOST,
-    CFG_ALERT_SMTP_PASSWORD,
-    CFG_ALERT_SMTP_PORT,
     CFG_ALERT_SMTP_TLS,
-    CFG_ALERT_SMTP_USER,
     CFG_SEND_ALERT_ON_MCP_ISSUES,
     MCP_STATUS_CONNECTED,
     MCP_STATUS_NOT_CONNECTED,
     MCP_STATUS_TRANSIENT,
 )
-from .emailer import SmtpConfig, send_alert
 
 logger = logging.getLogger(__name__)
 
@@ -281,7 +276,7 @@ class McpHealthTelemetryObserver:
             )
 
 
-def _log_alert_failure(logger, smtp: SmtpConfig | None, err: Exception, context: str) -> None:
+def _log_alert_failure(logger, smtp: mail.Relay | None, err: Exception, context: str) -> None:
     """Log a failed alert send without the traceback text.
 
     ``sanitize`` is framework code (``config_test``), so this needs no ``sequence``
@@ -289,7 +284,7 @@ def _log_alert_failure(logger, smtp: SmtpConfig | None, err: Exception, context:
     client just sent, and after Task 12 it is written to ``logs/consumer.log``
     permanently.
 
-    ``smtp`` is the ``SmtpConfig`` dataclass ``_smtp_config()`` returns — read the
+    ``smtp`` is the ``mail.Relay`` dataclass ``_smtp_config()`` returns — read the
     password with ``getattr``, never ``.get``: this runs inside an ``except``
     block, where an ``AttributeError`` would replace a swallowed send failure
     with a crash in the observer.
@@ -305,19 +300,15 @@ def _log_alert_failure(logger, smtp: SmtpConfig | None, err: Exception, context:
     )
 
 
-def _smtp_config() -> SmtpConfig | None:
-    cfg = _config()
-    host = (cfg.get(CFG_ALERT_SMTP_HOST) or "").strip()
-    if not host:
-        return None
-    return SmtpConfig(
-        host=host,
-        port=int(cfg.get(CFG_ALERT_SMTP_PORT) or 587),
-        user=(cfg.get(CFG_ALERT_SMTP_USER) or ""),
-        password=(cfg.get(CFG_ALERT_SMTP_PASSWORD) or ""),
-        from_addr=(cfg.get(CFG_ALERT_SMTP_FROM) or ""),
-        tls=bool(cfg.get(CFG_ALERT_SMTP_TLS, True)),
-    )
+def _smtp_config() -> mail.Relay | None:
+    """The relay (``core/smtp_*``, else the deprecated ``alerts/smtp_*``), read through this module's config."""
+    return mail.load_relay(lambda name: _config() if name == _MODULE_NAME else get_module_config(name))
+
+
+def send_alert(relay: mail.Relay, to: str, subject: str, body: str) -> None:
+    """Send through ``framework/mail``. Only the deprecated relay may drop TLS, by ``alerts/smtp_tls``."""
+    tls_wanted = not relay.legacy or bool(_config().get(CFG_ALERT_SMTP_TLS, True))
+    mail.send(relay, to, subject, body, require_tls=tls_wanted)
 
 
 def _format_body(event) -> tuple[str, str]:
@@ -405,7 +396,7 @@ class JobBlockedAlertObserver:
     infrastructure fault (a blocked verification verdict) — NOT an agent fault.
 
     Same fail-quiet contract as ``AlertEmailObserver``: silent no-op unless both
-    ``alerts/email_to`` and ``alerts/smtp_host`` are configured; SMTP failures are
+    ``alerts/email_to`` and a mail relay (``core/smtp_host``) are configured; SMTP failures are
     logged but never propagated (the dispatcher also swallows observer errors).
     """
 
@@ -429,7 +420,7 @@ class SecurityBreachAlertObserver:
     """Send a plain-text alert when an inbound channel reports a probable security breach.
 
     Same fail-quiet contract as ``AlertEmailObserver``: silent no-op unless both
-    ``alerts/email_to`` and ``alerts/smtp_host`` are configured; SMTP failures are logged but
+    ``alerts/email_to`` and a mail relay (``core/smtp_host``) are configured; SMTP failures are logged but
     never propagated (the dispatcher also swallows observer errors).
     """
 
@@ -475,7 +466,7 @@ class MailboxStalledAlertObserver:
     a misconfiguration (divergent policy / no bindings / UPN mismatch).
 
     Same fail-quiet contract as ``AlertEmailObserver``: silent no-op unless both ``alerts/email_to``
-    and ``alerts/smtp_host`` are configured; SMTP failures are logged but never propagated (the
+    and a mail relay (``core/smtp_host``) are configured; SMTP failures are logged but never propagated (the
     dispatcher also swallows observer errors).
     """
 

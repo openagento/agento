@@ -71,8 +71,8 @@ Application health monitoring. Currently two responsibilities:
    and add a `tests/fixtures/codex/with_mcp_init.ndjson` fixture.
 
 2. **DEAD-letter alerting (`job_dead_after`)** — `AlertEmailObserver` sends a
-   plain-text alert via SMTP when `alerts/email_to` and `alerts/smtp_host`
-   are configured. Silent no-op if either is empty; SMTP failures are logged
+   plain-text alert via SMTP when `alerts/email_to` and a mail relay
+   are configured. Silent no-op if either is missing; SMTP failures are logged
    but never propagated. (This fires on DEADs caused by *other* framework
    errors — `app_monitor` itself no longer dead-letters anything.)
 
@@ -90,8 +90,13 @@ is unaffected — `rc=0` → `SUCCESS` either way.
 ```bash
 agento config:set app_monitor/send_alert_on_mcp_issues true
 agento config:set app_monitor/alerts/email_to ops@example.com
-agento config:set app_monitor/alerts/smtp_host smtp.example.com
+agento config:set core/smtp_host smtp.example.com
 ```
+
+The relay is `core/smtp_*` (see `docs/config/core-config-data.md`). The `alerts/smtp_*`
+paths are **deprecated**: alerts use them only while `core/smtp_host` is empty, and then
+the whole relay comes from them. An alert needs verified TLS. `alerts/smtp_tls=false`
+still sends plain text, but only through the deprecated relay.
 
 Env overrides also work, e.g.
 `CONFIG__APP_MONITOR__SEND_ALERT_ON_MCP_ISSUES=true`.
@@ -103,3 +108,10 @@ SELECT COUNT(*), toolbox_mcp_connected, AVG(toolbox_mcp_calls)
 FROM job WHERE created_at > NOW() - INTERVAL 1 DAY
 GROUP BY toolbox_mcp_connected;
 ```
+
+## Operator-only relay fields
+
+The SMTP relay fields (`alerts/smtp_host`, `smtp_port`, `smtp_user`, `smtp_from`, `smtp_tls` (the TLS opt-out), and the core
+`core/smtp_*` fields they fall back to) carry `"access": "operator_only"` in `system.json` (SEC-7).
+The panel never sets or deletes them (`CONFIG_USE_CLI`), because the relay also sends account
+tokens. Use `agento config:set`. The same marker works for any field that picks a mail destination.

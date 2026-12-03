@@ -285,7 +285,8 @@ def delete(conn, schedule_id: int, *, user: accounts.User, actor: str) -> None:
 
 
 def _active_user(cur, user_id: int) -> bool:
-    cur.execute("SELECT 1 FROM `user` WHERE id = %s AND is_active = 1", (user_id,))
+    # not a pending invitee either: revoking that invitation would delete the schedule (SEC-7)
+    cur.execute(f"SELECT 1 FROM `user` WHERE id = %s AND {accounts.USABLE_ACCOUNT_SQL}", (user_id,))
     return cur.fetchone() is not None
 
 

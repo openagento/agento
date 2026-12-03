@@ -4,6 +4,72 @@ Architectural and technical decisions — *why*, not *what*. For implementation 
 
 ---
 
+## 2026-12-03 — Account management (D-ACCOUNT-1 to D-ACCOUNT-5)
+
+Plan `docs/plans/2026-12-03-account-management.md`. Owner (2026-12-03) asked for: change own
+password, recover by e-mail, language on a profile page, invite by e-mail, mass set role. The
+entries below are proposals from the grilling session, except D-ACCOUNT-4, which needs owner approval.
+
+### D-ACCOUNT-1 — The user name is the e-mail
+
+- `user.username` is the e-mail address: lower case, 191 characters at most, one mailbox (a strict
+  `local@domain` check before any mail; no second `@`, no space, no comma, no CR or LF). There is **no
+  `email` column**, and the panel has **no edit of the name or the e-mail**; only the CLI `user:rename`
+  changes it (it ends the sessions and the open tokens).
+- A legacy name with no `@` (for example `admin`) keeps signing in and changing its password, because
+  the new `USERNAME_RE` is a superset of the old one. It has no reset and no invitation until it is renamed.
+- Why: one field is the login and the mail address, so there is no second identity to keep in sync and no
+  unverified e-mail to trust. Change of e-mail in the panel stays a follow-up (ROADMAP.md).
+
+### D-ACCOUNT-2 — SMTP moves to core
+
+- `framework/mail.py` (backend: `web` and `cron`) reads `core/smtp_*`. If `core/smtp_host` is empty it
+  reads the legacy `app_monitor/alerts/smtp_*` through `legacy_paths` declared in `core/system.json`
+  (the framework reads the declaration and names no module).
+- **One complete relay, never mixed** (SEC-9): `core/smtp_host` set means every field comes from
+  `core/smtp_*`, port 587 default included; else every field comes from the legacy paths. A legacy
+  password never goes to a core host.
+- **No copy, no migration.** The toolbox `email_send` tool reads `core/smtp_*` at any later time, so a
+  copied relay would reach it. The legacy relay stays backend-only. An operator who wants the toolbox to use
+  a relay sets `core/smtp_*` on purpose. The toolbox keeps its own sender and the same keys.
+- Account mail needs **verified TLS** (default SSL context; STARTTLS, or implicit TLS on port 465) and
+  fails closed if the relay offers none. Alerts from the legacy relay keep `alerts/smtp_tls`; the core
+  relay and all account mail ignore it.
+- The legacy paths are deprecated for one release (CODE-5); ROADMAP.md has the removal row.
+
+### D-ACCOUNT-3 — Audit from structured logs, no table
+
+- One JSON log line per event (logger `agento.account_audit`): `event`, `user_id`, `actor_user_id`.
+  Events: `password_changed`, `password_reset_requested`, `password_reset_done`, `invite_sent`,
+  `invite_revoked`, `invite_accepted`, `roles_bulk_assigned`. No e-mail, token, password or IP (SEC-4, SEC-6).
+- No audit table and no event class: no consumer needs them (EVT-1). Add one when a consumer does.
+
+### D-ACCOUNT-4 — SEC-10 exception: the one-time token is in the URL fragment
+
+**Status: proposed, awaiting owner approval.** The flow must not ship as accepted until the owner approves
+this entry. It is listed in [zero-trust.md](docs/architecture/zero-trust.md#known-exceptions-and-debt) with the same status.
+
+- RULES.md SEC-10 says no one-time code in a URL. An e-mail link must carry the code, so the link is
+  `<core/public_url>/reset#<token>` or `/invite#<token>`.
+- Why a fragment: the browser never sends it to `proxy` or `web`, so it is in no access log, no proxy log
+  and no `Referer`.
+- Controls: a router loader reads the token into memory and clears it with `history.replaceState` on load,
+  before any form shows; the token goes only in a POST body; it is single use (an atomic UPDATE); reset
+  lives 1 h and invite 7 days; the database keeps only the SHA-256; a new token ends the old one;
+  `core/public_url` must be an `https://` origin equal to the trusted panel origin, else no account mail is
+  sent (`MAIL_NOT_CONFIGURED`). A refused token counts against the client-address bucket.
+- Residual risk: the mail itself holds the token, and a browser extension or the browser history before
+  `replaceState` can see it. The owner accepts or rejects this risk.
+
+### D-ACCOUNT-5 — `password` on the old admin routes stays one release
+
+- `password` on `POST /api/admin/users` and `PATCH /api/admin/users/<id>` is deprecated, kept for one
+  release (CODE-5). The panel never sends it: an admin never knows a password and uses invite and the reset link.
+  CLI `user:password` stays (bootstrap with no SMTP).
+- ROADMAP.md has the removal row. The owner may remove the field at once.
+
+---
+
 ## 2026-11-30 — Panel credential registration (D-CRED-REGISTER-1, AG-90)
 
 Owner (Marcin Klauza, 2026-11-30): add a credential from the panel (OAuth and API key; JWT stays

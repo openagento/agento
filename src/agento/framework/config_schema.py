@@ -50,6 +50,11 @@ def is_toolbox_only(field_schema: dict) -> bool:
     return field_schema.get("access") == "toolbox_only"
 
 
+def is_operator_only(field_schema) -> bool:
+    """True when only an operator (``config:set``) sets or deletes this field; the panel never does (SEC-7)."""
+    return isinstance(field_schema, dict) and field_schema.get("access") == "operator_only"
+
+
 def is_secret_field(field_schema) -> bool:
     """True for a field that no reader outside the toolbox shows, and that ``web`` never writes:
     a schema that is not an object (nothing proves it plain), ``obscure`` (a private-key field is

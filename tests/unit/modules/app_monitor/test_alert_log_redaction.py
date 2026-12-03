@@ -3,18 +3,18 @@ from __future__ import annotations
 
 import logging
 
-from agento.modules.app_monitor.src.emailer import SmtpConfig
+from agento.framework.mail import Relay
 from agento.modules.app_monitor.src.observers import _log_alert_failure
 
 
 def _smtp(password="hunter2xyz"):
-    # `_smtp_config()` returns the SmtpConfig dataclass from emailer.py — NOT a
+    # `_smtp_config()` returns the Relay dataclass from framework/mail.py — NOT a
     # dict. A helper reaching for `.get("smtp_password")` raises AttributeError
     # inside an `except` block, i.e. it turns a swallowed send failure into a
     # crash in the observer.
-    return SmtpConfig(
+    return Relay(
         host="smtp.example.com", port=587, user="alerts@example.com",
-        password=password, from_addr="alerts@example.com", tls=True,
+        password=password, from_addr="alerts@example.com", reply_to="", legacy=True,
     )
 
 

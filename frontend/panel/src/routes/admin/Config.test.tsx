@@ -108,6 +108,23 @@ describe("Config", () => {
     expect(screen.queryByText("Browser time zone")).toBeNull();
   });
 
+  it("an operator-only field keeps its value and Test, but offers no edit and no Remove, and says how to change it", async () => {
+    await stubApi({
+      ...base,
+      "/api/admin/config": [field({ path: "core/smtp_host", label: "SMTP host", value: "smtp.example.com", operator_only: true, tester: "smtp" })],
+    });
+    renderAt("/admin/config", <Config />);
+    expect(await screen.findByText("smtp.example.com")).toBeInTheDocument();
+    editOf("SMTP host", "The panel does not change this field. Set it with bin/agento config:set.");
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/bin\/agento config:set\./)).toBeInTheDocument();
+    expect(within(dialog).getByRole("textbox", { name: "Value" })).toBeDisabled();
+    expect(within(dialog).getByRole("textbox", { name: "Value" })).toHaveValue("smtp.example.com");
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(within(dialog).queryByRole("button", { name: "Remove override" })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Test" })).toBeEnabled();
+  });
+
   it("Remove override asks first, then DELETEs the path at the scope", async () => {
     const api = await stubApi({ ...base, "DELETE /api/admin/config": null });
     renderAt("/admin/config", <Config />);
@@ -223,5 +240,21 @@ describe("Config", () => {
     renderInLocale("pl", "/admin/config", <Config />);
     expect(await screen.findByText("Nie udało się wczytać konfiguracji.")).toBeInTheDocument();
     expect(screen.queryByText(/server words/)).toBeNull();
+  });
+
+  it("under 640px each field is a card with its value, source and edit action", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("max-width: 640px"), media: query, onchange: null,
+      addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false,
+    }));
+    await stubApi(base);
+    renderAt("/admin/config", <Config />);
+    const card = (await screen.findByText("URL")).closest("li")!;
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(within(card).getByText("https://x")).toBeInTheDocument();
+    expect(within(card).getByText("db")).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Edit" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    vi.unstubAllGlobals();
   });
 });

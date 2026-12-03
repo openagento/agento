@@ -120,3 +120,38 @@ describe('smtp probe', () => {
     expect(out.status).toBe('ok');
   });
 });
+
+describe('smtp probe against a relay without STARTTLS (SEC-9)', () => {
+  it('refuses before any credential is sent when the core tester asks for STARTTLS', async () => {
+    const { createServer } = await import('node:net');
+    const { readFileSync } = await import('node:fs');
+    const core = JSON.parse(readFileSync(new URL('../../modules/core/system.json', import.meta.url), 'utf8'));
+    const seen = [];
+    const server = createServer((socket) => {
+      socket.write('220 relay ESMTP\r\n');
+      socket.on('data', (d) => {
+        for (const line of String(d).split('\r\n').filter(Boolean)) {
+          seen.push(line);
+          if (/^EHLO/i.test(line)) socket.write('250-relay\r\n250 AUTH PLAIN LOGIN\r\n');  // no STARTTLS offered
+          else if (/^QUIT/i.test(line)) socket.end('221 bye\r\n');
+          else socket.write('502 not here\r\n');
+        }
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      // every core smtp tester must carry the same literal, whichever field the Test button sits on
+      for (const f of ['smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass']) {
+        expect(core[f].tester.starttls).toBe('true');
+      }
+      const spec = { ...core.smtp_host.tester, host: '127.0.0.1', port: String(server.address().port),
+                     user: 'u', pass: 'secret-pass' };
+      const out = await probe(spec, { timeoutMs: 2000 });
+      expect(out.status).not.toBe('ok');
+      expect(seen.some((l) => /^AUTH/i.test(l))).toBe(false);   // nothing secret went out
+      expect(seen.join('\n')).not.toMatch(/c2VjcmV0|secret-pass/);
+    } finally {
+      server.close();
+    }
+  });
+});

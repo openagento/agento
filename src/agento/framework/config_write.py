@@ -287,7 +287,7 @@ def validate_web_path(conn, path: str) -> bool:
 
 def _prove_not_secret(path: str) -> None:
     """Refuse unless the field's schema is an object that is provably not a secret."""
-    from .config_schema import is_secret_field
+    from .config_schema import is_operator_only, is_secret_field
     from .core_config import _find_module_dir, _parse_config_path
 
     parsed = _parse_config_path(path)
@@ -305,7 +305,7 @@ def _prove_not_secret(path: str) -> None:
         schema = ((tool or {}).get("fields") or {}).get(field_name)
     else:
         schema = system.get(field_name) if isinstance(system, dict) else None
-    if is_secret_field(schema):
+    if is_secret_field(schema) or is_operator_only(schema):
         raise ConfigWriteError(_USE_CLI, code="CONFIG_USE_CLI")
 
 
@@ -339,10 +339,14 @@ def write_config(conn, path: str, value: str, *, scope: str, scope_id: int,
 
             try:
                 with conn.cursor() as cur:
-                    _lock_actor_and(cur, actor)
+                    _lock_actor_and(cur, actor, leaf="admin.config.edit")
             except AccessError as exc:
                 raise ConfigWriteError(str(exc), code=exc.code, params=exc.params) from None
         encrypted, reset = set_config_with_dependents(conn, path, value, scope=scope, scope_id=scope_id)
+        if actor is not None:
+            # the panel's restriction covers every field the write changed, not only the named one (SEC-7)
+            for dependent, _new in reset:
+                _prove_not_secret(dependent)
         conn.commit()
     except BaseException:
         conn.rollback()

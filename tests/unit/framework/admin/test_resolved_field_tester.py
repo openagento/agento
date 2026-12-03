@@ -77,3 +77,17 @@ def test_the_label_reaches_resolved_field(module_with_tester):
     fields = {f.field_name: f for f in get_resolved_fields(None, "m")}
     assert fields["smtp_pass"].tester == "smtp"
     assert fields["plain"].tester == ""
+
+
+def test_an_operator_only_field_is_marked_in_the_resolved_field_and_the_panel_payload(tmp_path, monkeypatch):
+    from agento.web.admin_api import _config_field
+
+    schema = ModuleSchema(name="m", fields={"relay": {"type": "string", "label": "R", "access": "operator_only"},
+                                            "plain": {"type": "string", "label": "P"}},
+                          tools={}, module_path=tmp_path)
+    (tmp_path / "config.json").write_text(json.dumps({}))
+    monkeypatch.setattr("agento.framework.admin.data.get_module_schemas", lambda: [schema])
+    fields = {f.field_name: f for f in get_resolved_fields(None, "m")}
+    assert fields["relay"].operator_only is True and fields["plain"].operator_only is False
+    assert _config_field(fields["relay"])["operator_only"] is True
+    assert _config_field(fields["plain"])["operator_only"] is False

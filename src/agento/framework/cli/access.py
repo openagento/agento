@@ -10,7 +10,7 @@ import getpass
 import sys
 from typing import NoReturn
 
-from ..access import accounts, acl
+from ..access import account_flows, accounts, acl
 from ..access.accounts import AccessError
 from ..db import get_connection_or_exit
 from .runtime import _load_framework_config
@@ -139,6 +139,20 @@ class UserPasswordCommand(_Command):
         print(f"Password set: {args.username}")
 
 
+class UserRenameCommand(_Command):
+    name = "user:rename"
+    shortcut = "us:re"
+    help = "Change a user's login to one e-mail address (ends that user's sessions and reset or invite links)"
+
+    def configure(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("old_username")
+        parser.add_argument("new_username", help="One e-mail address, lower case")
+
+    def run(self, conn, args) -> None:
+        account_flows.rename_user(conn, args.old_username, args.new_username)
+        print(f"Renamed: {args.old_username} -> {args.new_username}")
+
+
 def _scope_ids(conn, args) -> tuple[int | None, int | None]:
     if args.workspace is not None:
         with conn.cursor() as cur:
@@ -258,6 +272,6 @@ class RoleDeleteCommand(_Command):
 
 ACCESS_COMMANDS = [
     UserCreateCommand, UserListCommand, UserSetRoleCommand, UserActivateCommand, UserDeactivateCommand,
-    UserPasswordCommand, RoleListCommand, RoleCreateCommand, RoleDeleteCommand,
+    UserPasswordCommand, UserRenameCommand, RoleListCommand, RoleCreateCommand, RoleDeleteCommand,
     GrantAddCommand, GrantRemoveCommand, GrantListCommand,
 ]

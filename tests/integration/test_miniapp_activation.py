@@ -120,7 +120,7 @@ def _req(conn, user, *, params=None, body=None):
     return api.Request(method="POST", path="/", headers={}, body=b"", cookies={},
                        origins=security.Origins(panel="https://panel.test", apps="https://apps.test"),
                        params={k: str(v) for k, v in (params or {}).items()}, conn=conn,
-                       session=sessions.Session(id="sid", user=user, expires_at=None), json=body)
+                       session=sessions.create_session(conn, user)[0], json=body)
 
 
 def _approve(conn, world, user=None, view=None, **body):
@@ -219,6 +219,18 @@ def test_revoke_deletes_the_row_and_audits_it(conn, world, store):
 
 
 # --- launch --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_a_launch_route_forwards_the_session_so_a_revoked_one_is_refused(conn, world, store, preview):
+    """SEC-7: the route passes the request session id to the launch transaction."""
+    _approve(conn, world)
+    handler = routes.create_preview if preview else routes.create_launch
+    req = _req(conn, world["admin"], body={"agent_view_id": world["view"], "artifact_code": CODE})
+    sessions.revoke_session(conn, req.session.id)
+    r = handler(req)
+    assert r.status == 404
+    assert not _rows(conn, "SELECT id FROM launch")
+
 
 def test_a_launch_needs_an_approval_in_the_view(conn, world, store):
     assert _launch(conn, world).status == 403  # the user may view the app: no execute is 403

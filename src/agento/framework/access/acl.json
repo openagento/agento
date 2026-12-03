@@ -20,7 +20,8 @@
     {"title": "Users", "leaves": [
       {"id": "admin.users", "title": "View"},
       {"id": "admin.users.create", "title": "Create"},
-      {"id": "admin.users.edit", "title": "Edit"}
+      {"id": "admin.users.edit", "title": "Edit"},
+      {"id": "admin.users.invite", "title": "Invite"}
     ]},
     {"title": "Roles", "leaves": [
       {"id": "admin.roles", "title": "View"},

@@ -27,16 +27,11 @@ BUILTIN_NAMESPACES = (UI_NAMESPACE, PANEL_NAMESPACE)
 LANGUAGE_PATH = "admin/locale/language"
 _LANGUAGE_OWNER, _LANGUAGE_FIELD = LANGUAGE_PATH.split("/", 1)
 
-LOGIN_KEYS = (
-    "login.title",
-    "login.username",
-    "login.password",
-    "login.submit",
-    "login.document_title",
-    "login.error.AUTH_INVALID_CREDENTIALS",
-    "login.error.AUTH_THROTTLED",
-    "login.error.RATE_LIMITED",
-    "login.error.generic",
+# Every `login.*` message of the built-in panel source: the signed-out pages (sign in, reset,
+# invitation) show only these, so a new `login.*` key is served with no second list to edit.
+LOGIN_KEYS = tuple(
+    key for key in json.loads((BUILTIN_DIR / PANEL_NAMESPACE / f"{SOURCE_LANGUAGE}.json").read_text())
+    if key.startswith("login.")
 )
 
 TAG_RE = re.compile(r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$")

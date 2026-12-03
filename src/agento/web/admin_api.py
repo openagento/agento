@@ -391,7 +391,7 @@ def _config_field(f: data.ResolvedField) -> dict:
     out = {"path": f.path, "label": f.label, "description": f.description, "type": f.field_type,
            "source": f.source, "editable": f.editable_at_scope, "allowed_scopes": f.allowed_scopes,
            "options": f.options, "tester": f.tester, "max_length": f.max_length, "secret": f.secret,
-           "is_set": f.is_set}
+           "is_set": f.is_set, "operator_only": f.operator_only}
     if not f.secret:
         out["value"] = f.value
     return out
@@ -419,7 +419,11 @@ def delete_config(req: Request) -> Response:
         config_write.validate_web_path(req.conn, path)  # the check PUT makes: never a secret path
     except config_write.ConfigWriteError as exc:
         return error(400, str(exc), code=exc.code, params=exc.params)
-    if not data.delete_config_override(req.conn, path, *scope):
+    try:
+        deleted = data.delete_config_override(req.conn, path, *scope, actor=_actor(req))
+    except accounts.AccessError as exc:
+        return error(403, "forbidden", code=exc.code)
+    if not deleted:
         return error(404, "not found", code="NOT_FOUND")
     return Response(204)
 
@@ -658,7 +662,7 @@ ROUTES: list[Route] = [
     _r("DELETE", "/api/admin/config", delete_config, json_body=True, acl="admin.config.edit"),
     _r("POST", "/api/admin/config/test", run_tester, json_body=True, acl="admin.config.edit"),
     # The Users tab shows and picks a role by its label from this list, so every Users leaf reads it.
-    _r("GET", "/api/admin/roles", roles, acl=("admin.roles", "admin.users", "admin.users.create", "admin.users.edit")),
+    _r("GET", "/api/admin/roles", roles, acl=("admin.roles", "admin.users", "admin.users.create", "admin.users.edit", "admin.users.invite")),
     _r("POST", "/api/admin/roles", create_role, json_body=True, acl="admin.roles.create"),
     _r("GET", _ROLE, role_detail, acl="admin.roles"),
     _r("PATCH", _ROLE, update_role, json_body=True, acl="admin.roles.edit"),

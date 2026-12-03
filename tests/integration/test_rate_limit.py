@@ -380,3 +380,11 @@ def test_a_failure_only_bucket_resets_its_window(conn):
     for _ in range(CFG["auth_failures_before_hold"] - 1):
         rate_limit.record_auth_failure(conn, buckets, cfg=CFG)
     assert rate_limit.held(conn, buckets) > 0
+
+
+def test_count_within_uses_its_own_ceiling_and_window(conn):
+    b = rate_limit.bucket("reset_ip", "203.0.113.9")
+    answers = [rate_limit.count_within(conn, b, limit=3, window_seconds=3600).allowed for _ in range(5)]
+    assert answers == [True, True, True, False, False]
+    other = rate_limit.bucket("reset_ip", "203.0.113.10")
+    assert rate_limit.count_within(conn, other, limit=3, window_seconds=3600).allowed

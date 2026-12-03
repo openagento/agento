@@ -1,0 +1,3 @@
+/* The card of a public page: the heading and the fields share one left edge. */
+.card fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.card legend { padding: 0; margin-bottom: var(--mantine-spacing-md); }

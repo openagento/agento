@@ -2,11 +2,11 @@ export { apiFetch, sameOriginUrl, type ApiOptions } from "./apiFetch";
 export { within } from "./deadline";
 export { ApiError, CsrfMissingError, SessionChangedError } from "./errors";
 export {
-  boot, login, logout, endSession, refreshDisplay, onEndSession, onExpired, getDisplay, getLocale, getUser, saveLocale,
+  acceptInvitation, boot, confirmPasswordReset, login, logout, requestPasswordReset, endSession, refreshDisplay, onEndSession, onExpired, getDisplay, getLocale, getUser, saveLocale,
   subscribeUser, type Display, type Language, type SessionLocale, type User,
 } from "./session";
 export { fetchBootstrap, fetchCatalog, fetchCatalogUnless, type ServedCatalog } from "./catalog";
-export { errorCode, useErrorText, type Failure } from "./errorText";
+export { errorCode, errorParams, useErrorText, type Failure } from "./errorText";
 export { LIVE_REFETCH_MS, queryClient } from "./query";
 export {
   hub, EventSourceHub, backoff,

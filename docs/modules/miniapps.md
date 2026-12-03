@@ -139,7 +139,11 @@ enabled in the view (`tool:enable`); that also gives the tool to the agent of th
    `content_id` other than the approved one, is `409 approved version gone`, and the approval row is
    deleted. A version id can repeat after an artifact is deleted and made again; the content id
    cannot, so a new artifact never inherits an old approval.
-4. The `launch` row pins the approved version and its `allowed_actions`.
+4. The `launch` row pins the approved version and its `allowed_actions`. A launch and a preview both
+   check, under the user lock, that the request's session is still live (the account's own, unexpired,
+   unrevoked; `accounts.require_live_session`, passed as `launches.create_launch(session_id=)`). A
+   request that passed authentication before a reset is refused as `404`. `session_id=None` is for the
+   CLI and tests only.
 5. The page calls an action through the bridge. The panel posts it to
    `POST /api/launches/<launch_id>/actions/<tool>` with `{"arguments": {…}}`.
 6. `web` checks that the launch is the caller's, redeemed and live (else `404`), and that the tool

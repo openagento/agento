@@ -9,7 +9,7 @@ from datetime import datetime
 
 from ..auth_context import resolve_auth_ttls
 from ..toolbox_capability import token_hash
-from .accounts import User, _in_transaction, authenticate_in
+from .accounts import User, _in_transaction, _lock_users, authenticate_in
 
 _SESSION_SQL = (
     "SELECT s.id, s.expires_at, u.id AS user_id, u.username, u.role, u.is_active, u.ui_locale"
@@ -70,9 +70,16 @@ def lookup_session(conn, token: str | None) -> Session | None:
 
 
 def revoke_session(conn, session_id: str) -> None:
-    with conn.cursor() as cur:
-        cur.execute("UPDATE session SET revoked_at = NOW() WHERE id = %s AND revoked_at IS NULL", (session_id,))
-    conn.commit()
+    """Under the user row lock, like the password writes: a logout cannot commit between the session
+    check and the write of a password change (SEC-7)."""
+    def work(cur):
+        cur.execute("SELECT user_id FROM session WHERE id = %s", (session_id,))
+        found = cur.fetchone()
+        if found:
+            _lock_users(cur, "id = %s", (found["user_id"],))
+            cur.execute("UPDATE session SET revoked_at = NOW() WHERE id = %s AND revoked_at IS NULL", (session_id,))
+
+    _in_transaction(conn, work)
 
 
 def csrf_token(token: str) -> str:

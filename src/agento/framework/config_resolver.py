@@ -38,10 +38,10 @@ class ResolvedValue:
     source: str  # "env", "db", "config.json", or "none"
 
 
-def load_db_overrides(conn) -> dict[str, tuple[str, bool]]:
+def load_db_overrides(conn, *, strict: bool = False) -> dict[str, tuple[str, bool]]:
     """Batch-load all core_config_data rows into {path: (value, encrypted)}.
 
-    Returns empty dict if conn is None or query fails.
+    Returns empty dict if conn is None or query fails; with ``strict`` a failed query raises.
     """
     if conn is None:
         return {}
@@ -59,26 +59,38 @@ def load_db_overrides(conn) -> dict[str, tuple[str, bool]]:
             else:
                 result[row[0]] = (row[1], bool(row[2]))
         return result
-    except Exception:
-        logger.warning("Failed to load core_config_data overrides", exc_info=True)
+    except Exception as exc:
+        if strict:
+            raise
+        # The class only: a traceback or message of a DB error can carry the query or a value (SEC-6).
+        logger.warning("Failed to load core_config_data overrides: %s", type(exc).__name__)
         return {}
 
 
 _config_defaults_cache: dict[Path, tuple[float, dict]] = {}
 
 
-def read_config_defaults(module_path: Path) -> dict:
+def read_config_defaults(module_path: Path, *, strict: bool = False) -> dict:
     """Read config.json from a module directory. Returns empty dict if absent.
 
     Cached by mtime: re-reads only when the file changes (so ``app/code``
     hot-reload still applies). Callers treat the returned dict as read-only.
+
+    ``strict``: an absent file still gives ``{}`` (no defaults), but a file that cannot be read or
+    parsed, or is not a JSON object, raises instead of hiding behind an empty dict (SEC-9).
     """
     config_path = module_path / "config.json"
     try:
         status = config_path.stat()
+    except FileNotFoundError:
+        return {}
     except OSError:
+        if strict:
+            raise
         return {}
     if not stat.S_ISREG(status.st_mode):
+        if strict:
+            raise OSError(f"{config_path} is not a regular file")
         return {}
     mtime = status.st_mtime
 
@@ -88,11 +100,16 @@ def read_config_defaults(module_path: Path) -> dict:
 
     try:
         data = json.loads(config_path.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
+        if strict and not isinstance(data, dict):
+            raise ValueError("config.json is not a JSON object")
+    except (ValueError, OSError) as exc:
+        if strict:
+            raise
         logger.warning("Failed to read %s: %s", config_path, exc)
         return {}
 
-    _config_defaults_cache[config_path] = (mtime, data)
+    if isinstance(data, dict):  # a non-object is never cached, so a strict read after a lenient one still sees it
+        _config_defaults_cache[config_path] = (mtime, data)
     return data
 
 
@@ -220,8 +237,9 @@ def _resolve_from_db(
     if encrypted:
         try:
             return get_encryptor().decrypt(value), True
-        except Exception:
-            logger.error("Failed to decrypt %s", db_path, exc_info=True)
+        except Exception as exc:
+            # The class only: the text or traceback of a decrypt error can carry key or value bytes (SEC-6).
+            logger.error("Failed to decrypt %s: %s", db_path, type(exc).__name__)
             if strict:
                 raise DecryptError(db_path) from None
             return None, False
@@ -279,8 +297,10 @@ def resolve_field(
     field_schema: dict,
     config_defaults: dict,
     db_overrides: dict[str, tuple[str, bool]],
+    strict: bool = False,
 ) -> ResolvedValue:
-    """Resolve a single module config field using 3-level fallback."""
+    """Resolve a single module config field using 3-level fallback. ``strict``: a stored value that
+    cannot be decrypted raises ``DecryptError`` instead of falling through (SEC-9)."""
 
     # 0. Only the toolbox may hold this value. Return BEFORE the ENV read and before the
     # DB read, so neither os.environ nor the decryptor is ever touched for it.
@@ -302,7 +322,7 @@ def resolve_field(
     # 2. DB override
     if not rejected:
         db_val, found = _resolve_from_db(
-            _db_path(module_name, field_name), db_overrides
+            _db_path(module_name, field_name), db_overrides, strict
         )
         if found and db_val is not None:
             value = _checked_dynamic(module_name, field_name, field_schema, db_val, "db")
@@ -619,10 +639,10 @@ class ScopedConfigService:
             try:
                 cls = import_class(manifest.path, config_class_path)
                 return cls.from_dict(resolved)
-            except Exception:
-                logger.exception(
-                    "Failed to load config_class %r from module %s, using dict",
-                    config_class_path, module_name,
+            except Exception as exc:  # the class only: the error can quote a resolved value (SEC-6)
+                logger.error(
+                    "Failed to load config_class %r from module %s, using dict: %s",
+                    config_class_path, module_name, type(exc).__name__,
                 )
         return resolved
 

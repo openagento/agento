@@ -453,7 +453,7 @@ def member_options(req: Request) -> Response:
     if isinstance(loaded, Response):
         return loaded
     with req.conn.cursor() as cur:
-        cur.execute("SELECT id, username FROM `user` WHERE is_active = 1 AND id <> %s ORDER BY username",
+        cur.execute(f"SELECT id, username FROM `user` WHERE {accounts.USABLE_ACCOUNT_SQL} AND id <> %s ORDER BY username",
                     (loaded[0]["owner_user_id"] or 0,))
         return Response(200, list(cur.fetchall()))
 

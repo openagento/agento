@@ -166,7 +166,7 @@ CODE_SOURCES = sorted({*SCANNED, *(SRC / "framework" / "schedule").glob("*.py"),
                        *(SRC / "framework" / "config_test").glob("*.py")})
 ARTIFACT_STORE_CODES = SRC / "modules" / "versioned_artifacts" / "toolbox" / "errors.js"
 POSITION_OF_CODE = {"_refuse": 1, "StoreError": 1, "InvalidSchedule": 0}
-CODES_SENT_BEFORE_A_SESSION = {"AUTH_INVALID_CREDENTIALS", "AUTH_THROTTLED"}
+CODES_SENT_BEFORE_A_SESSION = {"AUTH_INVALID_CREDENTIALS", "AUTH_THROTTLED", "TOKEN_INVALID", "PASSWORD_INVALID"}
 LANGUAGES = ("en", "pl")
 
 
