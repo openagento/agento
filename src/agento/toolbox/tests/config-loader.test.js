@@ -1,7 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { withConnection } from './fake-pool.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tempModulesDir, writeModule } from './module-dir.js';
+
+// A registry build also reads `module_tool` (the reserved names): answer it with no rows, so a
+// sequenced mock keeps answering the statements it was written for.
+const withoutModuleToolRows = (query) => (sql, params) => (
+  String(sql).includes('FROM module_tool') ? Promise.resolve([[]]) : query(sql, params));
 
 describe('config-loader', () => {
   let loadTools, getModuleToolTypes;
@@ -19,7 +25,7 @@ describe('config-loader', () => {
 
     // Mock DB — no overrides by default
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({
+      getCronPool: () => withConnection({
         query: vi.fn().mockResolvedValue([[]]),
       }),
     }));
@@ -127,7 +133,7 @@ describe('config-loader', () => {
     // Re-mock with DB override
     vi.resetModules();
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({
+      getCronPool: () => withConnection({
         query: vi.fn().mockResolvedValue([[
           { path: 'my_app/tools/mysql_myapp/host', value: '10.0.0.50', encrypted: 0 },
         ]]),
@@ -229,7 +235,7 @@ describe('resolveModuleField', () => {
     process.env.USER_MODULES_DIR = path.join(tmpDir, '_nonexistent_');
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({
+      getCronPool: () => withConnection({
         query: vi.fn().mockResolvedValue([[]]),
       }),
     }));
@@ -318,7 +324,7 @@ describe('loadModuleConfigs', () => {
     process.env.USER_MODULES_DIR = path.join(tmpDir, '_nonexistent_');
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({
+      getCronPool: () => withConnection({
         query: vi.fn().mockResolvedValue([[]]),
       }),
     }));
@@ -402,7 +408,7 @@ describe('loadScopedDbOverrides', () => {
 
   it('returns global overrides when agentViewId is null', async () => {
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({
+      getCronPool: () => withConnection({
         query: vi.fn().mockResolvedValue([[
           { path: 'jira/jira_host', value: 'https://jira.example.com', encrypted: 0 },
         ]]),
@@ -445,7 +451,7 @@ describe('loadScopedDbOverrides', () => {
       ]]);
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({ query: queryMock }),
+      getCronPool: () => withConnection({ query: queryMock }),
     }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(),
@@ -481,7 +487,7 @@ describe('loadScopedDbOverrides', () => {
       .mockResolvedValueOnce([[]]);
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({ query: queryMock }),
+      getCronPool: () => withConnection({ query: queryMock }),
     }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(),
@@ -517,7 +523,7 @@ describe('loadScopedDbOverrides', () => {
       .mockResolvedValueOnce([[]]);
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({ query: queryMock }),
+      getCronPool: () => withConnection({ query: queryMock }),
     }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(),
@@ -546,7 +552,7 @@ describe('toolbox discovery', () => {
     process.env.USER_MODULES_DIR = path.join(tmpDir, '_nonexistent_');
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({
+      getCronPool: () => withConnection({
         query: vi.fn().mockResolvedValue([[]]),
       }),
     }));
@@ -648,7 +654,7 @@ describe('isToolEnabled', () => {
   beforeEach(async () => {
     vi.resetModules();
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({ query: vi.fn().mockResolvedValue([[]]) }),
+      getCronPool: () => withConnection({ query: vi.fn().mockResolvedValue([[]]) }),
     }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(),
@@ -707,7 +713,7 @@ describe('resolveConfigValue', () => {
 
   beforeEach(async () => {
     vi.resetModules();
-    vi.doMock('../db.js', () => ({ getCronPool: () => ({ query: vi.fn().mockResolvedValue([[]]) }) }));
+    vi.doMock('../db.js', () => ({ getCronPool: () => withConnection({ query: vi.fn().mockResolvedValue([[]]) }) }));
     vi.doMock('../log.js', () => ({ logToolboxMcp: vi.fn(), logToolboxRest: vi.fn(), logPublisher: vi.fn(), createScopedLogger: vi.fn() }));
     const mod = await import('../config-loader.js');
     resolveConfigValue = mod.resolveConfigValue;
@@ -794,7 +800,7 @@ describe('registerTools integration', () => {
       ]]);
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({ query: queryMock }),
+      getCronPool: () => withConnection({ query: withoutModuleToolRows(queryMock) }),
     }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(),
@@ -843,7 +849,7 @@ describe('registerTools integration', () => {
       ]]);
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({ query: queryMock }),
+      getCronPool: () => withConnection({ query: withoutModuleToolRows(queryMock) }),
     }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(),
@@ -886,7 +892,7 @@ describe('registerTools integration', () => {
 
     // Disable email_send in DB
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({
+      getCronPool: () => withConnection({
         query: vi.fn().mockResolvedValue([[
           { path: 'tools/email_send/is_enabled', value: '0', encrypted: 0 },
         ]]),
@@ -926,7 +932,7 @@ describe('registerTools integration', () => {
 
     // Opt-in: enable mysql_a globally; mysql_b has no '1' row so it stays disabled.
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({
+      getCronPool: () => withConnection({
         query: vi.fn().mockResolvedValue([[
           { path: 'tools/mysql_a/is_enabled', value: '1', encrypted: 0 },
         ]]),
@@ -975,7 +981,7 @@ describe('registerTools integration', () => {
       ]]);
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({ query: queryDev }),
+      getCronPool: () => withConnection({ query: withoutModuleToolRows(queryDev) }),
     }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(), logToolboxRest: vi.fn(), logPublisher: vi.fn(), createScopedLogger: vi.fn(),
@@ -1006,7 +1012,7 @@ describe('registerTools integration', () => {
       ]]);
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({ query: queryQa }),
+      getCronPool: () => withConnection({ query: withoutModuleToolRows(queryQa) }),
     }));
     vi.doMock('../adapters/index.js', () => ({
       registerAdapterTools: vi.fn((_server, tools) => ({ names: tools.map(t => t.name), healthchecks: [] })),
@@ -1042,7 +1048,7 @@ describe('registerTools integration', () => {
       .mockResolvedValueOnce([[]]);  // agent_view: empty (inherits workspace disable)
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({ query: queryInherited }),
+      getCronPool: () => withConnection({ query: withoutModuleToolRows(queryInherited) }),
     }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(), logToolboxRest: vi.fn(), logPublisher: vi.fn(), createScopedLogger: vi.fn(),
@@ -1072,7 +1078,7 @@ describe('registerTools integration', () => {
       ]]);
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({ query: queryOverride }),
+      getCronPool: () => withConnection({ query: withoutModuleToolRows(queryOverride) }),
     }));
     vi.doMock('../adapters/index.js', () => ({
       registerAdapterTools: vi.fn((_server, tools) => ({ names: tools.map(t => t.name), healthchecks: [] })),
@@ -1106,7 +1112,7 @@ describe('registerTools integration', () => {
       ]])
       .mockResolvedValueOnce([[]]);  // agent_view: empty -> inherits workspace enable
 
-    vi.doMock('../db.js', () => ({ getCronPool: () => ({ query: queryInherit }) }));
+    vi.doMock('../db.js', () => ({ getCronPool: () => withConnection({ query: withoutModuleToolRows(queryInherit) }) }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(), logToolboxRest: vi.fn(), logPublisher: vi.fn(), createScopedLogger: vi.fn(),
     }));
@@ -1149,7 +1155,7 @@ describe('registerTools integration', () => {
       ]]);
 
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({ query: queryMock }),
+      getCronPool: () => withConnection({ query: withoutModuleToolRows(queryMock) }),
     }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(), logToolboxRest: vi.fn(), logPublisher: vi.fn(), createScopedLogger: vi.fn(),
@@ -1171,12 +1177,403 @@ describe('registerTools integration', () => {
   });
 });
 
+describe('registerTools with dynamic tool rows', () => {
+  let tmpDir;
+  let nextId = 1;
+  const row = (tool_name, requires = null, extra = {}) => ({
+    module: 'gw', tool_name, toolset: 'gw', description: tool_name, requires, default_labels: [],
+    contract_hash: 'a'.repeat(40), input_schema: { type: 'object' }, id: nextId++, reviewed: 1, ...extra,
+  });
+  const labelled = () => row('gw__one', 'gw', { default_labels: ['private-data'] });
+
+  beforeEach(() => {
+    tmpDir = tempModulesDir('dyn');
+    process.env.CORE_MODULES_DIR = tmpDir;
+    process.env.USER_MODULES_DIR = path.join(tmpDir, '_nonexistent_');
+  });
+
+  afterEach(() => {
+    delete process.env.CORE_MODULES_DIR;
+    delete process.env.USER_MODULES_DIR;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    vi.resetModules();
+  });
+
+  // `nativeModule`: the module whose module.json declares the native master `gw` (null: none).
+  // `configRows`: the core_config_data rows per scope, read for agent_view 7 (no preloaded overrides).
+  // `register`: names the module's register() passes to server.tool without asking the gate.
+  // `ask`: names the module's register() asks the gate about.
+  async function run({
+    rows, optIn = true, gwEnabled = '1', nativeModule = null, configRows = null, readError = null, register = [],
+    ask = [], migrated = null, nativeName = 'gw',
+  }) {
+    const capturePath = path.join(tmpDir, '_capture.json');
+    const master = { type: 'mcp', name: nativeName, description: 'Master', toolset: 'gw' };
+    const modDir = path.join(tmpDir, 'gw');
+    fs.mkdirSync(path.join(modDir, 'toolbox'), { recursive: true });
+    fs.writeFileSync(path.join(modDir, 'module.json'), JSON.stringify({
+      name: 'gw', ...(optIn && { dynamic_tools: true }), tools: nativeModule === 'gw' ? [master] : [],
+    }));
+    if (nativeModule && nativeModule !== 'gw') {
+      fs.mkdirSync(path.join(tmpDir, nativeModule), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, nativeModule, 'module.json'), JSON.stringify({ name: nativeModule, tools: [master] }));
+    }
+    fs.writeFileSync(path.join(modDir, 'toolbox', 'gw.js'),
+      `import fs from 'fs';
+       export function register(server, ctx) {
+         for (const name of ${JSON.stringify(register)}) server.tool(name, 'd', {}, async () => ({}));
+         for (const name of ${JSON.stringify(ask)}) ctx.isToolEnabled(name);
+         fs.writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({
+           names: (ctx.dynamicTools || []).map((t) => t.tool_name), enabled: ctx.isToolEnabled('gw__one'),
+         }));
+       }`);
+    const query = vi.fn(async (sql, params) => {
+      if (sql.includes('FROM module_tool')) {
+        if (readError) throw readError;
+        if (sql.includes('FROM module_tool mt')) return [rows];
+        // The reservation read: the generated `tool_key` is the folded name, and the column pads (a
+        // trailing space does not count). Every matching raw row comes back, as the real query does.
+        expect(sql).toContain('tool_key IN');
+        const key = (n) => n.toLowerCase().replace(/-/g, '_').replace(/\//g, '__').replace(/ +$/, '');
+        return [rows.filter((r) => params[0].includes(key(r.tool_name))).slice(0, params[1]).map((r) => ({ tool_name: r.tool_name }))];
+      }
+      // `migrated`: the schema_migration rows for 062 (an Error: that read fails too).
+      if (sql.includes('FROM schema_migration')) {
+        if (migrated instanceof Error) throw migrated;
+        return [migrated ? [{ version: '064_module_tool' }] : []];
+      }
+      if (!configRows) return [[]];
+      if (sql.includes('FROM agent_view av')) {
+        return [[{ id: 7, workspace_id: 2, label: 'v', agent_view_code: 'v', workspace_code: 'w' }]];
+      }
+      const scope = ['default', 'workspace', 'agent_view'].find((s) => sql.includes(`scope = '${s}'`));
+      return [(configRows[scope] || []).map(([p, value]) => ({ path: `tools/${p}/is_enabled`, value, encrypted: 0 }))];
+    });
+    vi.doMock('../db.js', () => ({ getCronPool: () => withConnection({ query }) }));
+    const logToolboxRest = vi.fn();
+    vi.doMock('../log.js', () => ({
+      logToolboxMcp: vi.fn(), logToolboxRest, logPublisher: vi.fn(), createScopedLogger: vi.fn(),
+      errorCategory: (err) => err.name,
+    }));
+    vi.doMock('../adapters/index.js', () => ({ registerAdapterTools: vi.fn(() => ({ names: [], healthchecks: [] })) }));
+    vi.resetModules();
+    const mod = await import('../config-loader.js');
+    const overrides = configRows ? (await mod.loadScopedDbOverridesStrict(7)).overrides : {
+      'tools/gw/is_enabled': { value: gwEnabled, encrypted: false },
+      'tools/gw__one/is_enabled': { value: '1', encrypted: false },
+    };
+    const registration = await mod.registerTools(
+      { tool: vi.fn() }, { log: vi.fn(), db: {}, playwright: {} }, configRows ? 7 : null, configRows ? null : async () => ({ overrides, agentViewMeta: null }),
+    );
+    const captured = fs.existsSync(capturePath) ? JSON.parse(fs.readFileSync(capturePath, 'utf-8')) : null;
+    return { query, logToolboxRest, registration, captured, overrides };
+  }
+
+  it('passes the present rows of an opted-in module to register()', async () => {
+    const { query, captured } = await run({ rows: [row('gw'), labelled()] });
+    expect(captured.names).toEqual(['gw', 'gw__one']);
+    expect(query.mock.calls.some(([q]) => q.includes('FROM module_tool mt') && q.includes('present = 1'))).toBe(true);
+  });
+
+  it('gates a dynamic tool by its own key and its requires chain, and keeps its default labels', async () => {
+    const on = await run({ rows: [row('gw'), labelled()] });
+    expect(on.captured.enabled).toBe(true);
+    expect([...on.registration.defaultLabels('gw__one')]).toEqual(['private-data']);
+    expect(on.registration.isEnabled('gw__one', { 'tools/gw/is_enabled': { value: '1' }, 'tools/gw__one/is_enabled': { value: '1' } })).toBe(true);
+    expect((await run({ rows: [row('gw'), labelled()], gwEnabled: '0' })).captured.enabled).toBe(false);
+  });
+
+  it('reads no rows for a module that did not opt in', async () => {
+    const { query, captured } = await run({ rows: [row('gw'), labelled()], optIn: false });
+    expect(captured.names).toEqual([]);
+    expect(captured.enabled).toBe(false);
+    expect(query.mock.calls.some(([q]) => q.includes('present = 1'))).toBe(false);
+  });
+
+  // TBX-2: the reservation reads rows of ANY module, so a connector whose module is disabled (its rows
+  // are not read for registration) still owns its master name: the native tool never inherits its 1.
+  it('keeps the master name reserved while the connector module is not read', async () => {
+    const { registration, overrides, query } = await run({
+      rows: [row('gw'), labelled()], optIn: false, nativeModule: 'core',
+    });
+    expect(registration.isEnabled('gw', overrides)).toBe(false);
+    const [sql, params] = query.mock.calls.find(([q]) => q.includes('FROM module_tool WHERE'));
+    expect(sql).not.toContain('present');
+    expect(params).toEqual([['gw'], 1001]);
+    const released = await run({ rows: [], optIn: false, nativeModule: 'core' });
+    expect(released.registration.isEnabled('gw', released.overrides)).toBe(true);
+  });
+
+  // TBX-2: a connector master that a manifest tool shares a name with. The whole group is blocked,
+  // and the native tool does not inherit the key the connector holds. SEC-9: also when the
+  // colliding row itself is malformed, since its name is still the connector's.
+  it.each([
+    ['gw', 'the same module', {}],
+    ['core', 'another module', {}],
+    ['core', 'another module, the colliding row malformed', { default_labels: null }],
+  ])(
+    'blocks the whole connector group on a master-name collision with a native tool of %s (%s)',
+    async (nativeModule, _label, masterExtra) => {
+      const { captured, registration, overrides, logToolboxRest } = await run({
+        nativeModule,
+        rows: [row('gw', null, masterExtra), labelled(), row('gw__two'), row('zz'), row('zz__a', 'zz')],
+      });
+      expect(captured.names).toEqual(['zz', 'zz__a']);
+      expect(captured.enabled).toBe(false);
+      expect(registration.isEnabled('gw', overrides)).toBe(false);
+      expect(registration.isEnabled('gw__one', overrides)).toBe(false);
+      expect(logToolboxRest).toHaveBeenCalledWith('drift', 'WARN', expect.stringContaining("'gw'"));
+    },
+  );
+
+  // TBX-2: names are compared by the key the config resolver reads (ENV folds case and `-`), never by
+  // spelling, so a native tool with a connector's key is reserved and that connector is blocked.
+  it.each([
+    ['GW', [row('gw'), labelled()], 'gw__one', 'gw'],
+    ['g-w', [row('g_w'), row('g_w__one', 'g_w')], 'g_w__one', 'g_w'],
+    ['ab-_one', [row('ab'), row('ab__one', 'ab')], 'ab__one', 'ab__one'],
+    // A stored alias: the column is `ascii_bin`, so the read folds the stored `GW` and `g-w`.
+    ['gw', [row('GW', null), row('GW__one', 'GW')], 'GW__one', 'gw'],
+    ['GW', [row('GW', null), row('GW__one', 'GW')], 'GW__one', 'gw'],
+    ['g_w', [row('g-w', null)], 'g-w', 'g_w'],
+    // The column pads: the read returns `GW ` and `gw` both, and the byte-exact compare finds `gw`.
+    ['gw', [row('GW ', null), row('gw', null), row('gw__one', 'gw')], 'gw__one', 'gw'],
+  ])('reserves the connector key of native %s', async (nativeName, rows, child, asked) => {
+    const envKey = `CONFIG__TOOLS__${nativeName.toUpperCase().replace(/-/g, '_')}__IS_ENABLED`;
+    process.env[envKey] = '1';
+    try {
+      const { captured, registration, query } = await run({ rows, nativeModule: 'core', nativeName });
+      expect(captured.names).not.toContain(child);
+      expect(registration.isEnabled(nativeName, {})).toBe(false);
+      const [, params] = query.mock.calls.find(([q]) => q.includes('FROM module_tool WHERE'));
+      expect(params).toEqual([[asked], 1001]);
+    } finally {
+      delete process.env[envKey];
+    }
+  });
+
+  // PLN-3: a child of a master that fails its own row checks or waits for review is no declaration.
+  it.each([
+    ['malformed', { default_labels: null }],
+    ['pending review', { reviewed: 0 }],
+  ])('declares no child of a %s master', async (_label, masterExtra) => {
+    const { captured, registration } = await run({ rows: [row('gw', null, masterExtra), labelled()] });
+    expect(captured.names).toEqual([]);
+    const on = { 'tools/gw/is_enabled': { value: '1' }, 'tools/gw__one/is_enabled': { value: '1' } };
+    expect(registration.isEnabled('gw__one', on)).toBe(false);
+  });
+
+  // BUG: one stored row with a bad shape must not stop the registry for every module.
+  // BUG (parity with JSON_TYPE in declared_tools.py): mysql2 decodes a JSON column, so a JSON string
+  // value is a string here and is refused, never decoded a second time.
+  it.each([
+    ['default_labels', 'null', null], ['default_labels', 'object', { a: 1 }], ['default_labels', 'text', 'not json'],
+    ['default_labels', 'a JSON string', '["private-data"]'], ['input_schema', 'a JSON string', '{"type":"object"}'],
+    ['input_schema', 'an array', [1]],
+  ])(
+    'skips a row whose %s is %s and still registers the rest',
+    async (column, _label, bad) => {
+      const { captured, logToolboxRest } = await run({ rows: [row('gw'), row('gw__bad', 'gw', { [column]: bad }), labelled()] });
+      expect(captured.names).toEqual(['gw', 'gw__one']);
+      expect(logToolboxRest).toHaveBeenCalledWith('drift', 'WARN', expect.stringContaining("'gw__bad'"));
+    },
+  );
+
+  // SEC-9: when the rows cannot be read in full, nobody knows which native names a connector
+  // holds, so no registry is built (the session is refused) instead of one without them.
+  // SCL-1: the budget counts the native tools too (none here), so it stays the test policy's
+  // MAX_STUBBED: at the budget the registry builds, one row past it no registry is built.
+  const MAX_DECLARED_TOOLS = 1000;
+  const rowsPast = (extra) => [
+    row('gw'), ...Array.from({ length: MAX_DECLARED_TOOLS - 1 + extra }, (_, i) => row(`gw__t${i}`, 'gw')),
+  ];
+  it.each([
+    ['the read fails', { readError: new Error('server has gone away') }],
+    ['the read passes the budget', { rows: rowsPast(1) }],
+  ])('builds no registry when %s', async (_label, opts) => {
+    await expect(run({ rows: [row('gw'), labelled()], ...opts })).rejects.toThrow();
+  });
+
+  it('builds no registry when the stored spellings of a wanted key pass the reservation bound', async () => {
+    // 1024 case variants of one 10-letter name share one `tool_key`: a cut read could omit a reservation.
+    const spell = (i) => [...'abcdefghij'].map((c, k) => ((i >> k) & 1 ? c.toUpperCase() : c)).join('');
+    const rows = Array.from({ length: 1024 }, (_, i) => row(spell(i)));
+    await expect(run({ rows, nativeModule: 'gw', nativeName: 'abcdefghij' })).rejects.toThrow(/share a wanted key/);
+  });
+
+  it('builds the registry at the budget, which equals the exported constant', async () => {
+    const { registration } = await run({ rows: rowsPast(0) });
+    expect([...registration.defaultLabels('gw__t0')]).toEqual([]);
+    expect((await import('../config-loader.js')).MAX_DECLARED_TOOLS).toBe(MAX_DECLARED_TOOLS);
+    expect((await import('../capability.js')).MAX_STUBBED).toBe(MAX_DECLARED_TOOLS);
+  });
+
+  // BUG: on an upgrade the toolbox starts before cron runs migration 062. A verified pre-migration
+  // database (no 062 row in schema_migration) holds no row and no reservation, so the registry builds.
+  // SEC-9: a missing table after 062 ran is schema loss: a native tool could inherit a connector's
+  // key, so no registry is built. So is a missing table whose migration state cannot be read.
+  const missing = () => Object.assign(new Error("Table 'module_tool' doesn't exist"), { code: 'ER_NO_SUCH_TABLE' });
+  it('builds the registry while migration 062 has not run yet', async () => {
+    const { registration, captured } = await run({ rows: [], readError: missing(), nativeModule: 'gw', migrated: false });
+    expect(captured.names).toEqual([]);
+    expect(registration.isEnabled('gw', { 'tools/gw/is_enabled': { value: '1' } })).toBe(true);
+  });
+
+  it.each([
+    ['migration 062 ran', true],
+    ['the migration state cannot be read', Object.assign(new Error('no schema_migration'), { code: 'ER_NO_SUCH_TABLE' })],
+  ])('builds no registry when the module_tool table is missing and %s', async (_label, migrated) => {
+    await expect(run({ rows: [], readError: missing(), nativeModule: 'gw', migrated })).rejects.toThrow();
+  });
+
+  it('reads the rows with a bound and their catalog review state in the same statement', async () => {
+    const { query } = await run({ rows: [row('gw'), labelled()] });
+    const [sql, params] = query.mock.calls.find(([q]) => q.includes('present = 1'));
+    expect(sql).toContain('LIMIT ?');
+    expect(params).toEqual([['gw'], MAX_DECLARED_TOOLS + 1]);  // no native tool here: the budget, + 1
+    // SEC-9: byte for byte, never by the column collation (the real-DB case is
+    // test_only_a_byte_equal_catalog_hash_approves_a_row, for the same statement in declared_tools.py).
+    expect(sql).toContain('CAST(c.reviewed_hash AS BINARY) = CAST(mt.contract_hash AS BINARY)');
+    expect(sql).toContain('CAST(c.contract_hash AS BINARY) = CAST(mt.contract_hash AS BINARY)');
+    expect(sql).not.toMatch(/c\.(contract|reviewed)_hash = mt\./);
+  });
+
+  // TBX-2, S23: a row with no catalog approval of its live hash is not declared at all: it is not
+  // handed to register(), the gate denies it with both keys on, and server.tool refuses it.
+  it.each([['no catalog row', null], ['a stale or missing review', 0]])(
+    'makes a row with %s unregistrable', async (_label, reviewed) => {
+      const { captured, registration, logToolboxRest } = await run({
+        rows: [row('gw'), labelled(), row('gw__two', 'gw', { reviewed })], register: ['gw__one', 'gw__two', 'y__nobody'],
+      });
+      expect(captured.names).toEqual(['gw', 'gw__one']);
+      const on = { 'tools/gw/is_enabled': { value: '1' }, 'tools/gw__two/is_enabled': { value: '1' } };
+      expect(registration.isEnabled('gw__two', on)).toBe(false);
+      expect([...registration.tools.keys()]).toEqual(['gw__one']);
+      expect(registration.toolNames).toEqual(['gw__one']);
+      expect(logToolboxRest).toHaveBeenCalledWith('drift', 'WARN', expect.stringContaining("'gw__two'"));
+    },
+  );
+
+  // DOC-1: the drift advice names the source that can declare the name. module:validate refuses a
+  // `__` name in module.json tools[], so for it the advice is a module_tool row.
+  it.each([['y__nobody', 'module_tool row'], ['nobody', "module.json tools[]"]])(
+    'gives drift advice for %s that names its declaration source', async (name, source) => {
+      const { logToolboxRest } = await run({ rows: [row('gw'), labelled()], ask: [name] });
+      const [advice] = logToolboxRest.mock.calls.map(([, , m]) => m).filter((m) => m.includes(`tool '${name}'`));
+      expect(advice).toContain(source);
+    },
+  );
+
+  // TBX-2: server.tool applies the gate to a dynamic name, so a module that registers without asking
+  // the gate cannot put a switched-off tool in tools/list (the child or the master off).
+  it.each([
+    ['the child off', [['gw', '1'], ['gw__one', '0']], []],
+    ['the master off', [['gw', '0'], ['gw__one', '1']], []],
+    ['both on', [['gw', '1'], ['gw__one', '1']], ['gw__one']],
+  ])('registers a dynamic tool directly only when the gate allows it (%s)', async (_label, defaults, expected) => {
+    const { registration } = await run({ rows: [row('gw'), labelled()], configRows: { default: defaults }, register: ['gw__one'] });
+    expect([...registration.tools.keys()]).toEqual(expected);
+    expect(registration.toolNames).toEqual(expected);
+  });
+
+  // SEC-9: a callable row with no master does not end the chain at itself, a master that nobody
+  // declares fails closed, and an empty or malformed hash is no approval.
+  it.each([
+    ['a null requires', { requires: null }],
+    ['an empty requires', { requires: '' }],
+    ['an undeclared master', { requires: 'nope' }],
+    ['empty hashes', { contract_hash: '' }],
+    ['a hash that is not 40 hex chars', { contract_hash: 'z'.repeat(40) }],
+  ])('never makes a callable row with %s available', async (_label, extra) => {
+    const { registration } = await run({ rows: [row('gw'), row('gw__one', 'gw', extra)], register: ['gw__one'] });
+    const on = { 'tools/gw/is_enabled': { value: '1' }, 'tools/gw__one/is_enabled': { value: '1' } };
+    expect(registration.isEnabled('gw__one', on)).toBe(false);
+    expect([...registration.tools.keys()]).toEqual([]);
+  });
+
+  // TBX-2 (S24): a connector master switch is global only, at registration and at dispatch,
+  // also when the scoped value is already in the database.
+  it.each([
+    ['global 0, view 1', { default: [['gw', '0'], ['gw__one', '1']], agent_view: [['gw', '1']] }, false],
+    ['no global row, view 1', { default: [['gw__one', '1']], agent_view: [['gw', '1']] }, false],
+    ['no global row, workspace 1', { default: [['gw__one', '1']], workspace: [['gw', '1']] }, false],
+    ['global 1, view 1', { default: [['gw', '1'], ['gw__one', '1']], agent_view: [['gw', '1']] }, true],
+  ])('a dynamic master switch reads the default scope only (%s)', async (_label, configRows, expected) => {
+    const { captured, registration, overrides } = await run({ rows: [row('gw'), labelled()], configRows });
+    expect(captured.enabled).toBe(expected);
+    expect(registration.isEnabled('gw__one', overrides)).toBe(expected);
+  });
+
+  // TBX-2: the only master of `<c>__<t>` is the dynamic row `<c>` of the same module, as declared_tools.py
+  // decides it. A native master (a scoped 1 opens it), another connector's master, or a master of another
+  // module would open the row by a key that is not its connector's switch, so such a row is no declaration.
+  it.each([
+    ['a native master of the same module', { nativeModule: 'gw', rows: [labelled()] }, 'gw__one'],
+    ['the master of another connector', { rows: [row('gw'), row('zz'), row('zz__one', 'gw')] }, 'zz__one'],
+    ['the master of another module', { otherModule: true, rows: [row('gw', null, { module: 'other' }), labelled()] }, 'gw__one'],
+  ])('never declares a callable row whose master is %s', async (_label, opts, name) => {
+    if (opts.otherModule) {
+      fs.mkdirSync(path.join(tmpDir, 'other'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'other', 'module.json'), JSON.stringify({ name: 'other', dynamic_tools: true, tools: [] }));
+    }
+    const { registration } = await run({ ...opts, register: [name] });
+    const on = Object.fromEntries(['gw', 'zz', name].map((n) => [`tools/${n}/is_enabled`, { value: '1' }]));
+    expect(registration.isEnabled(name, on)).toBe(false);
+    expect([...registration.tools.keys()]).toEqual([]);
+  });
+
+  // TBX-2, SEC-9: both parts of `<c>__<t>` are checked before a gate is built, as in declared_tools.py.
+  // An empty or malformed master is no declaration, so it never ends the chain of a callable row.
+  it.each([
+    ['empty', '', '__one', ''], ['empty, a null requires', '', '__one', null],
+    ['short', 'g', 'g__one', 'g'], ['long', 'a'.repeat(17), `${'a'.repeat(17)}__one`, 'a'.repeat(17)],
+    ['upper', 'Gw', 'Gw__one', 'Gw'], ['digit', '1gw', '1gw__one', '1gw'], ['no tool', 'gw', 'gw__', 'gw'],
+    ['tool upper', 'gw', 'gw__One', 'gw'], ['tool underscore', 'gw', 'gw____one', 'gw_'],
+    ['too long', 'gw', `gw__${'o'.repeat(47)}`, 'gw'],
+  ])('never declares a callable row with a malformed name (%s)', async (_label, master, name, requires) => {
+    const { registration, captured } = await run({ rows: [row(master), row(`${master}_`), row(name, requires)], register: [name] });
+    expect(captured.names).not.toContain(name);
+    if (master.length < 2 || master.length > 16 || master !== master.toLowerCase() || /^\d/.test(master)) {
+      expect(captured.names).not.toContain(master);
+    }
+    const on = Object.fromEntries([master, `${master}_`, name].map((n) => [`tools/${n}/is_enabled`, { value: '1' }]));
+    expect(registration.isEnabled(name, on)).toBe(false);
+    expect([...registration.tools.keys()]).toEqual([]);
+  });
+
+  // PLN-3: `gw_` is a valid identifier (plan §2), so `gw___search` is its tool (§3), not one of `gw`.
+  // One connector identity serves the master lookup and the native-collision filter.
+  it.each([[null], ['gw'], ['gw_']])('keeps connectors gw and gw_ apart (native %s)', async (native) => {
+    if (native) {
+      fs.mkdirSync(path.join(tmpDir, 'core'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'core', 'module.json'), JSON.stringify({ name: 'core', tools: [{ name: native }] }));
+    }
+    const rows = [row('gw'), row('gw__search', 'gw'), row('gw_'), row('gw___search', 'gw_')];
+    const { registration } = await run({ rows });
+    const on = Object.fromEntries(['gw', 'gw_', 'gw__search', 'gw___search'].map((n) => [`tools/${n}/is_enabled`, { value: '1' }]));
+    const available = ['gw__search', 'gw___search'].filter((n) => registration.isEnabled(n, on));
+    expect(available).toEqual(['gw__search', 'gw___search'].filter((n) => n !== `${native}__search`));
+  });
+
+  // TBX-2: server.tool refuses a reserved name and a connector master switch (it has no handler), also
+  // when the module registers it without asking the gate and its connector row is not read.
+  it.each([
+    ['a connector master switch', { rows: [row('gw'), labelled()] }],
+    ['a reserved native name, the connector module not read', { rows: [row('gw')], optIn: false, nativeModule: 'core' }],
+  ])('refuses a direct registration of %s', async (_label, opts) => {
+    const { registration, logToolboxRest } = await run({ ...opts, register: ['gw'] });
+    expect([...registration.tools.keys()]).toEqual([]);
+    expect(registration.toolNames).toEqual([]);
+    expect(logToolboxRest).toHaveBeenCalledWith('drift', 'WARN', expect.stringMatching(/register 'gw'.*refused/));
+  });
+});
+
 describe('loadStrictScopedOverrides', () => {
   // The lenient loaders keep an MCP session alive on a degraded DB. A config
   // test must not inherit that: "tested the global credential and called it ok"
   // is the same misdiagnosis class the feature exists to end.
   const mockPool = async (queryMock) => {
-    vi.doMock('../db.js', () => ({ getCronPool: () => ({ query: queryMock }) }));
+    vi.doMock('../db.js', () => ({ getCronPool: () => withConnection({ query: queryMock }) }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(), logToolboxRest: vi.fn(),
       logPublisher: vi.fn(), createScopedLogger: vi.fn(),
@@ -1228,7 +1625,7 @@ describe('allowEnv:false skips the ENV source', () => {
   let resolveModuleField;
 
   beforeEach(async () => {
-    vi.doMock('../db.js', () => ({ getCronPool: () => ({ query: vi.fn().mockResolvedValue([[]]) }) }));
+    vi.doMock('../db.js', () => ({ getCronPool: () => withConnection({ query: vi.fn().mockResolvedValue([[]]) }) }));
     vi.doMock('../log.js', () => ({ logToolboxMcp: vi.fn(), logToolboxRest: vi.fn(), logPublisher: vi.fn() }));
     vi.resetModules();
     resolveModuleField = (await import('../config-loader.js')).resolveModuleField;

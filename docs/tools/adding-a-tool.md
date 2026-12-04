@@ -222,6 +222,14 @@ agento tool:disable mysql_acme_staging --agent-view developer
 
 The tool still exists but won't be registered for that agent_view's MCP sessions.
 
+## Dynamic tools (connectors)
+
+A module with `"dynamic_tools": true` in `module.json` may add tools at run time as rows of the
+framework `module_tool` table. The tool is still declared (TBX-3), still off until enabled, and still
+goes through the one dispatcher, which checks the live row per call. The `mcp_gateway` module is the
+user: see [mcp_gateway.md](../modules/mcp_gateway.md). The JSON-Schema-to-zod converter reaches
+module code through `context`.
+
 ## Tool labels
 
 A `tools[]` entry may carry `labels`, a list of built-in label keys:

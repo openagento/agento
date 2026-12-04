@@ -32,9 +32,9 @@ _MAYBE_INTERACTIVE_COMMANDS = frozenset({
     "config:set", "config:remove",
     "credential:register",
     # getpass needs the TTY.
-    "user:create", "user:password", "artifact:auth",
+    "user:create", "user:password", "artifact:auth", "connector:add", "workspace:ssh-purge",
     # Shortcuts
-    "co:se", "co:re", "cr:reg", "us:cr", "us:pa", "ar:au",
+    "co:se", "co:re", "cr:reg", "us:cr", "us:pa", "ar:au", "con:ad", "wo:sp",
 })
 
 

@@ -93,8 +93,8 @@ export async function maybeOffloadText(text, toolName, { artifactsDir, threshold
 export function wrapHandler(handler, toolName, strategy, offloadConfig) {
   if (strategy === false) return handler;
 
-  return async (args) => {
-    const result = await handler(args);
+  return async (args, extra) => {
+    const result = await handler(args, extra);
     if (result.isError || !offloadConfig.artifactsDir) return result;
 
     const textItems = result.content?.filter(c => c.type === 'text') || [];

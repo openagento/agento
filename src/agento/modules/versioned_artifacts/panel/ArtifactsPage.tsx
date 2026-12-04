@@ -1,7 +1,7 @@
 // Every artifact of the store, for an admin (plan §2.5). Only an agent creates one.
 import { useNavigate } from "react-router";
 import { useCan, useErrorText } from "@agento/api";
-import { AppLink, DataTable, PageHeader, RowMenu, useFormat, useT, type Column, type RowAction } from "@agento/ui";
+import { Clip, AppLink, DataTable, PageHeader, RowMenu, useFormat, useT, type Column, type RowAction } from "@agento/ui";
 import { useArtifacts, type Artifact } from "./api";
 import { useDeleteArtifact } from "./delete";
 
@@ -20,10 +20,10 @@ export default function ArtifactsPage() {
   ];
   const columns: Column<Artifact>[] = [
     { id: "code", header: t("artifacts.column.code"), sortValue: (a) => a.artifact_code,
-      cell: (a) => <AppLink to={`/artifacts/${a.artifact_code}`}>{a.artifact_code}</AppLink> },
+      cell: (a) => <Clip text={a.artifact_code}><AppLink to={`/artifacts/${a.artifact_code}`}>{a.artifact_code}</AppLink></Clip> },
     { id: "title", header: t("artifacts.column.title"), cell: (a) => a.title ?? "", sortValue: (a) => a.title ?? "" },
     { id: "current", header: t("artifacts.column.current"),
-      cell: (a) => (a.current_version ? <code>{a.current_version}</code> : t("artifacts.current.none")) },
+      cell: (a) => (a.current_version ? <Clip text={a.current_version}><code>{a.current_version}</code></Clip> : t("artifacts.current.none")) },
     { id: "share", header: t("artifacts.column.share"), cell: (a) => (a.auth_enabled ? t("artifacts.share.on") : t("artifacts.share.off")) },
     { id: "drafts", header: t("artifacts.column.drafts"), cell: (a) => number(a.open_drafts.length), sortValue: (a) => a.open_drafts.length },
     { id: "actions", header: t("artifacts.column.actions"), cell: (a) => <RowMenu actions={actions(a)} /> },

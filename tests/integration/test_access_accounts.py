@@ -10,6 +10,7 @@ import pytest
 
 from agento.framework.access import accounts, acl
 from agento.framework.access.accounts import AccessError
+from agento.framework.tool_enablement import declared_tool_names
 
 from .access_fixtures import conn, scopes  # noqa: F401 (fixtures; tests take them as arguments, F811)
 from .conftest import _test_connection
@@ -409,9 +410,10 @@ def test_set_role_grants_skips_names_the_workspace_already_grants(conn, scopes):
 
 def test_set_role_grants_keeps_rows_of_a_disabled_module(conn, scopes, monkeypatch):
     accounts.add_grant(conn, "user", "tool", "versioned_artifact_list", agent_view_id=scopes["av1"])
-    enabled = accounts.declared_tools(enabled_only=True) - {"versioned_artifact_list"}
-    real = accounts.declared_tools
-    monkeypatch.setattr(accounts, "declared_tools", lambda enabled_only=False: enabled if enabled_only else real())
+    enabled = declared_tool_names(conn, enabled_only=True) - {"versioned_artifact_list"}
+    real = declared_tool_names
+    monkeypatch.setattr(accounts, "declared_tool_names",
+                        lambda conn, enabled_only=False: enabled if enabled_only else real(conn))
     assert accounts.set_role_grants(conn, "user", agent_view_id=scopes["av1"], tools=[], operations=[]) == {
         "added": 0, "removed": 0}
     assert _rows(conn, "user", scopes, "av1") == [("tool", "versioned_artifact_list")]

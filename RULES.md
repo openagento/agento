@@ -179,7 +179,8 @@ data allow-list that limits what an enabled tool may reach (`core/email_whitelis
 is a different thing, and SEC-9 applies to it.
 
 **TBX-3 Declared tools (P1).** Every tool a module can register is in its `module.json` `tools[]`,
-including a proxied or computed name. Tool names are globally unique. A `config.json`
+including a proxied or computed name, or, for a module with `"dynamic_tools": true`, in a
+`module_tool` row that the module writes. Tool names are globally unique. A `config.json`
 `tools/<name>/is_enabled` default belongs to a tool that the same module declares.
 
 **TBX-4 Injected services (P1).** Toolbox module code gets framework services from `context` (for
@@ -499,6 +500,23 @@ and every native element of that kind. The panel's theme switch sets `color-sche
 light and dark, with the OS set to the opposite scheme. Incident: the conversation rail got a thin
 `ScrollArea`, and the composer textarea kept a light native scrollbar in the dark panel.
 Owner: 2026-11-23.
+
+**UI-10 One shape per kind of screen (P1).** A new screen copies the structure of the nearest screen
+of its kind, and a different structure needs a reason in the change. A form page is `PageColumn`,
+`PageHeader`, `Sections` and one compact submit row (`ScheduleForm.tsx` is the reference). It has no
+flat `FormSection` list and no full-width button. The submit button says "Create <thing>" on a new
+record and "Save" on an existing one. A list page follows the Connectors or Schedules list. An
+element that `@agento/ui` does not have goes into `@agento/ui` (UI-1, UI-2), never into one module.
+The change shows screenshots of the new screen and of its sibling, in light and dark (UI-9).
+
+**UI-11 A form helps the user finish (P1).** A refusal shows at its field and opens that field's
+section: map the refusal `code` to a field, and use a form-level message only when no field fits.
+The server decides what is valid: no `type="url"`, `required` or `pattern` that makes the browser
+block the submit and hide the server's refusal. A control offers only values the server accepts
+for the choice made before it (a Secret switch exists only where the server takes a secret). A value
+that the system can derive from another field is filled in and the user may change it. A technical
+field that cannot change after create goes in an Advanced section. A hint is one sentence; a longer
+text belongs to the page where it matters.
 
 ## I18N — Panel languages
 

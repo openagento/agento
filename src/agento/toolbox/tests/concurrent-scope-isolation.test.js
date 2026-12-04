@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { withConnection } from './fake-pool.js';
 import { createRequireCapability, createVerifier, tokenHash } from '../capability.js';
 import { capabilityRow } from './capability-rows.js';
 
@@ -54,7 +55,7 @@ describe('concurrent scoped config loads', () => {
     // object. A cached or module-level global object would be MUTATED by both loads, so each
     // session would end up seeing whichever view wrote last.
     vi.doMock('../db.js', () => ({
-      getCronPool: () => ({
+      getCronPool: () => withConnection({
         query: async (sql, params) => {
           if (sql.includes("scope = 'default'")) return [[{ path: 'jira/url', value: 'global', encrypted: 0 }]];
           if (sql.includes('FROM agent_view')) {

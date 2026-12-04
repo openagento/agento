@@ -540,6 +540,20 @@ class MailboxStalledEvent:
 
 
 @dataclass
+class ConnectorStatusChangeAfter:
+    """A connector's status moved after a test or a sync (``mcp_gateway``). The toolbox writes the status, so the
+    Python caller of ``/admin/mcp_gateway/{test,sync}`` dispatches this (EVT-2), through the one function
+    ``apply_sync_result``. ``old`` and ``new`` are statuses (``pending``, ``connecting``, ``connected``,
+    ``degraded``, ``error``); ``reason_code`` is the failure code, or ``None`` after a success. No header value."""
+
+    connector_id: int
+    identifier: str
+    old: str
+    new: str
+    reason_code: str | None = None
+
+
+@dataclass
 class InboundRouteDropEvent:
     """Per-poll summary of shared-mailbox messages dropped AFTER admission (admitted through the union
     allow-list, DMARC, AND mailbox-level activation, then dropped downstream by routing/per-view

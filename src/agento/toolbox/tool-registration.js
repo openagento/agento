@@ -15,16 +15,21 @@ export async function buildRegistration(server, authContext, { context, dbQuery,
   // null without a job: every caller keeps artifactsDir then.
   const downloadsDir = await loadDownloadsDir(dbQuery, jobId);
   let sessionContext = { ...context, artifactsDir, downloadsDir, jobId };
-  let preloadedOverrides;
+  // The scope's overrides are read again inside the registry's snapshot (`loadOverrides`); this read
+  // checks the scope and gives the view's meta for the artifacts dir before any module registers.
+  let loadOverrides;
   let agentViewMeta = null;
   if (agentViewId) {
-    ({ overrides: preloadedOverrides, agentViewMeta } = await loadScopedDbOverridesStrict(agentViewId));
+    ({ agentViewMeta } = await loadScopedDbOverridesStrict(agentViewId));
+    loadOverrides = (query) => loadScopedDbOverridesStrict(agentViewId, query);
     if (agentViewMeta) {
       artifactsDir = buildArtifactsDir(agentViewMeta, jobId, runId);
       sessionContext = { ...sessionContext, artifactsDir };
     }
   } else {
-    preloadedOverrides = await loadWorkspaceOverridesStrict(authContext.workspace_id);
+    loadOverrides = async (query) => ({
+      overrides: await loadWorkspaceOverridesStrict(authContext.workspace_id, query), agentViewMeta: null,
+    });
   }
   // The MCP tool-invocation logger for this session. Every line names the verified caller from
   // authContext, with the agent_view part when the view is known.
@@ -36,7 +41,7 @@ export async function buildRegistration(server, authContext, { context, dbQuery,
   // handler can run — so only real invocations reach toolbox_mcp.log.
   const sessionLog = createPhasedLogger(invocationLog);
   sessionContext = { ...sessionContext, log: sessionLog };
-  const registration = await registerTools(server, sessionContext, agentViewId, preloadedOverrides);
+  const registration = await registerTools(server, sessionContext, agentViewId, loadOverrides);
   sessionLog.toInvocationPhase();
   return registration;
 }

@@ -124,7 +124,7 @@ def test_browser_tools_ship_no_config_default():
 def test_scan_tools_by_toolset_exposes_core_jira_and_browser_tools():
     from agento.framework.admin.data import _scan_tools_by_toolset
 
-    groups = dict(_scan_tools_by_toolset())
+    groups = {toolset: [name for name, _ in items] for toolset, items in _scan_tools_by_toolset()}
     assert "email_send" in groups.get("core", [])
     assert "schedule_followup" in groups.get("core", [])
     assert "jira_add_comment" in groups.get("jira", [])

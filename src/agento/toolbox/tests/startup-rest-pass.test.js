@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { withConnection } from './fake-pool.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,7 +42,7 @@ describe('registerModuleRestApis over every core module', () => {
 
   it('loads every toolbox file and runs every register() without an ERROR', async () => {
     const restLog = vi.fn();
-    vi.doMock('../db.js', () => ({ getCronPool: () => ({ query: vi.fn().mockResolvedValue([[]]) }) }));
+    vi.doMock('../db.js', () => ({ getCronPool: () => withConnection({ query: vi.fn().mockResolvedValue([[]]) }) }));
     vi.doMock('../log.js', async (orig) => ({ ...(await orig()), logToolboxRest: restLog }));
     vi.resetModules();
     const { registerModuleRestApis } = await import('../config-loader.js');

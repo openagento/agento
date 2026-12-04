@@ -41,7 +41,7 @@ def _stub_run_capabilities():
         yield m
 
 
-pytestmark = pytest.mark.usefixtures("builtin_harnesses")
+pytestmark = pytest.mark.usefixtures("builtin_harnesses", "toolbox_only_run_config")
 
 
 def _make_job(agent_view_id: int | None) -> Job:

@@ -7,7 +7,7 @@ const versionedArtifacts: PanelModule = {
   id: "versioned_artifacts",
   availability: { probe: "/api/versioned_artifacts/artifacts" },
   routes: [
-    { path: "/artifacts", nav: "Artifacts", load: () => import("./ArtifactsPage.tsx") },
+    { path: "/artifacts", nav: "Artifacts", icon: "archive", load: () => import("./ArtifactsPage.tsx") },
     { path: "/artifacts/:code", load: () => import("./ArtifactPage.tsx") },
   ],
 };

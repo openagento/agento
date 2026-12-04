@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   capability, the same values as the `tool_invocation` row. Lines no longer have `user=…`.
 
 ### Added
+- **MCP gateway (connectors).** The opt-in `mcp_gateway` module keeps a remote MCP server as a
+  connector. The toolbox holds its credential, reads its tools and serves them as normal tools (off until
+  enabled, reviewed, labelled, audited). Panel page `/connectors`, CLI `connector:*`, hourly sync, ACL leaves
+  `mcp_gateway`, `.manage`, `.secrets`. See [docs/modules/mcp_gateway.md](docs/modules/mcp_gateway.md).
 - **Tool labels, the tool catalog and lethal-trifecta warnings.** An admin classifies every MCP
   tool with labels in **Tools → Catalog** and manages them in **Tools → Labels** (leaf
   `admin.tools.classify`, `admin` role only). Four built-in labels (`private-data`,
@@ -303,6 +307,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them as regexes (`ingress:list` shows existing rows) — this is a note, not a migration.
 
 ### Removed
+- **Breaking: direct MCP servers.** The field `agent_view/mcp/servers` is removed, and `claude/settings`,
+  `codex/config` and `pi/settings` refuse `mcpServers` / `mcp_servers`. A run whose written config has an
+  MCP server other than the toolbox does not start (`direct MCP server refused: <names>`). **Upgrade:**
+  `setup:upgrade` runs a data patch that prints each removed server (view, name, URL host; no header or
+  env value) and deletes the rows. Add each remote server again as a connector (`connector:add`, or the
+  Connectors page). An out-of-tree harness adapter must implement `direct_mcp_servers`, or every run of it
+  stops with `direct MCP check missing: <harness>`. Stdio servers have no replacement yet (ROADMAP).
+  `agento run --stub-tools` no longer has a direct-server refusal of its own, and the run assessment
+  no longer reports `uncovered` servers.
 - **The `miniapps` and `miniapps.approve` leaves** and `miniapps/acl.json`. The per-app rights
   replace them; an existing `role_grant` row for them grants nothing.
 - **The idle `sandbox` compose service.** The sandbox image stays (the cron image builds on it).

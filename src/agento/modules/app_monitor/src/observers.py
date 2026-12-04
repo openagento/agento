@@ -495,3 +495,31 @@ class MailboxStalledAlertObserver:
                 logger, smtp, e,
                 f"MailboxStalledAlertObserver channel={channel} mailbox={mailbox}",
             )
+
+
+class ConnectorErrorAlertObserver:
+    """Send a plain-text alert when a connector (``mcp_gateway``) goes to ``error``: its tools stay on the last
+    snapshot, so an admin has to know. Same fail-quiet contract as ``AlertEmailObserver``. The text holds the
+    identifier and the failure code only, never a header value."""
+
+    def execute(self, event) -> None:
+        if getattr(event, "new", None) != "error":
+            return
+        cfg = _config()
+        to = (cfg.get(CFG_ALERT_EMAIL_TO) or "").strip()
+        smtp = _smtp_config()
+        if not to or smtp is None:
+            return  # not configured: silent no-op
+        identifier = getattr(event, "identifier", "?")
+        code = getattr(event, "reason_code", None) or "unknown"
+        subject = f"[agento] Connector in error: {identifier} ({code})"
+        body = "\n".join([
+            f"Connector:    {identifier}",
+            f"Was:          {getattr(event, 'old', '?')}",
+            f"Reason:       {code}",
+            "Its tools stay on the last snapshot until a sync succeeds.",
+        ])
+        try:
+            send_alert(smtp, to, subject, body)
+        except Exception as e:
+            _log_alert_failure(logger, smtp, e, f"ConnectorErrorAlertObserver connector={identifier}")

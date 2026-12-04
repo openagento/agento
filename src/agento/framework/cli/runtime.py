@@ -494,19 +494,18 @@ class SetRuntimeCommand:
         if not (args.clear or args.harness or args.model or args.test is not None):
             print("Error: give --harness, --model, --test, or --clear", file=sys.stderr)
             sys.exit(1)
-        test_config = None
-        if args.test is not None:
-            from ..test_run import InvalidTestConfig, parse_test_config
-
-            try:
-                test_config = parse_test_config(args.test)
-            except InvalidTestConfig as e:
-                print(f"Error: {e}", file=sys.stderr)
-                sys.exit(1)
-
         db_config, _, _ = _load_framework_config()
         conn = get_connection_or_exit(db_config)
         try:
+            test_config = None
+            if args.test is not None:
+                from ..test_run import InvalidTestConfig, parse_test_config
+
+                try:
+                    test_config = parse_test_config(args.test, conn)
+                except InvalidTestConfig as e:
+                    print(f"Error: {e}", file=sys.stderr)
+                    sys.exit(1)
             job = set_job_runtime(
                 conn, args.job_id,
                 harness=args.harness, model=args.model, clear=args.clear,

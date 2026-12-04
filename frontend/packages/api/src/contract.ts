@@ -5,11 +5,18 @@ import type { ComponentType } from "react";
 
 export const PANEL_CONTRACT_VERSION = 1;
 
+/** The closed list of navigation icons a route may name. An unknown name is a build error (TypeScript). */
+export type NavIcon = "chat" | "plug" | "apps" | "calendar" | "archive";
+
 export interface PanelRoute {
   /** Path under the panel, e.g. "/conversations" or "/conversations/:id". */
   path: string;
   /** Present → a navigation entry with this label. */
   nav?: string;
+  /** The icon of the navigation entry; none shows a generic one. */
+  icon?: NavIcon;
+  /** `"admin"` → the entry sits in the Administration group, not at the top of the menu. */
+  group?: "admin";
   load: () => Promise<{ default: ComponentType }>;
 }
 
@@ -25,7 +32,13 @@ export interface PanelModule {
    *  module's own /api/<id>/ with one `{job}` (the job id); it answers `{ id }`, and only a 2xx shows
    *  the link. `to` is the panel path with one `{id}` (that answer's id). */
   jobLink?: JobLink;
+  /** A refresh icon the Tools screen shows on the group row of this module's toolsets, whose name starts with
+   *  `prefix` (e.g. `connector_`). `api` is a POST under /api/<id>/ with one `{key}`: the toolset name without
+   *  the prefix. It shows only while the module's probe answers 2xx, so the module's own right gates it. */
+  toolsetAction?: ToolsetAction;
 }
+
+export interface ToolsetAction { label: string; prefix: string; api: string }
 
 export interface JobLink { label: string; api: string; to: string }
 
@@ -49,6 +62,7 @@ export function assertPanelModule(dir: string, m: unknown): PanelModule {
     throw new RegistryContractError(dir, `availability.probe must be a GET under /api/${dir}/`);
   }
   if (v.jobLink !== undefined) assertJobLink(dir, v.jobLink);
+  if (v.toolsetAction !== undefined) assertToolsetAction(dir, v.toolsetAction);
   return v as PanelModule;
 }
 
@@ -79,4 +93,19 @@ function assertJobLink(dir: string, link: Partial<JobLink>) {
       fail(`${name} must keep ${slot} as one whole path segment${name === "api" ? ` after /api/${dir}/` : ""}`);
     }
   }
+}
+
+/** `api` is resolved for two keys: the URLs must differ in exactly one whole path segment after /api/<module>/. */
+function assertToolsetAction(dir: string, action: Partial<ToolsetAction>) {
+  const fail = (detail: string) => { throw new RegistryContractError(dir, `toolsetAction: ${detail}`); };
+  const { label, prefix, api } = action;
+  if (typeof label !== "string" || !label) fail("label must be text");
+  if (typeof prefix !== "string" || !/^[a-z][a-z0-9]*(_[a-z0-9]+)*_$/.test(prefix)) fail("prefix must be lowercase words ending in _");
+  if (typeof api !== "string" || !api.startsWith(`/api/${dir}/`) || /[\\?#]/.test(api)) fail(`api must be a path under /api/${dir}/`);
+  if (!once(api as string, "{key}")) fail("api must hold {key} once");
+  const [one, two] = ["a", "b"].map((key) => new URL((api as string).replace("{key}", key), ORIGIN));
+  const [x, y] = [one.pathname.split("/"), two.pathname.split("/")];
+  const differ = x.flatMap((part, i) => (part === y[i] ? [] : [i]));
+  if (one.origin !== ORIGIN || x.length !== y.length || differ.length !== 1 || x[differ[0]] !== "a" || y[differ[0]] !== "b"
+    || !one.pathname.startsWith(`/api/${dir}/`)) fail("api must keep {key} as one whole path segment");
 }

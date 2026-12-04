@@ -6,17 +6,12 @@ import { registerTools, loadScopedDbOverrides, loadScopedDbOverridesStrict } fro
 // capability names. The unscoped liveness probe keeps the lenient path.
 export async function createHealthRegistration(agentViewId, context, { strict = false } = {}) {
   const server = new McpServer({ name: 'toolbox-health', version: '1.0.0' });
-  let overrides = null;
+  // Scoped overrides drive the correct tool list, read inside the registry's snapshot; the logger
+  // stays the caller's (REST/lifecycle) log — /health never invokes tools, so nothing here belongs
+  // in toolbox_mcp.log.
+  const loadOverrides = (query) => (strict && agentViewId
+    ? loadScopedDbOverridesStrict(agentViewId, query) : loadScopedDbOverrides(agentViewId, query));
 
-  if (agentViewId) {
-    // Scoped overrides drive the correct tool list; the logger stays the caller's
-    // (REST/lifecycle) log — /health never invokes tools, so nothing here belongs in
-    // toolbox_mcp.log.
-    ({ overrides } = strict
-      ? await loadScopedDbOverridesStrict(agentViewId)
-      : await loadScopedDbOverrides(agentViewId));
-  }
-
-  const result = await registerTools(server, context, agentViewId, overrides);
+  const result = await registerTools(server, context, agentViewId, loadOverrides);
   return { tools: result.toolNames, healthchecks: result.healthchecks };
 }

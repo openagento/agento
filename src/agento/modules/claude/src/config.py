@@ -9,9 +9,9 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 from agento.framework.agent_manager.credential_store import update_refreshed_credentials
+from agento.framework.config_validation import MCP_SERVER_KEYS
 from agento.framework.harness import ToolboxConnectionSpec, is_toolbox_endpoint, toolbox_origin
 from agento.framework.harness.run_scope import scope_toolbox_url, toolbox_auth
 from agento.framework.runner import client as runner_client
@@ -77,31 +77,6 @@ _AUTH_IDENTITY_KEYS = frozenset({
 })
 
 
-def _derive_mcp_type(name: str, server_cfg: dict) -> str | None:
-    """Infer the ``.mcp.json`` type discriminator for an entry that omits it.
-
-    Claude Code validates each entry on ``type``; a typeless URL entry defaults
-    to ``stdio``, then fails for lacking ``command``, and the server is dropped.
-    Warnings identify the entry by name only — operator URLs may carry
-    credentials (userinfo or a query credential).
-    """
-    if "command" in server_cfg:
-        return "stdio"
-    url = server_cfg.get("url")
-    if not isinstance(url, str) or not url:
-        return None
-    try:
-        path = urlsplit(url).path.rstrip("/")
-    except ValueError:
-        path = ""
-    if path.endswith("/sse"):
-        return "sse"
-    if path.endswith("/mcp"):
-        return "http"
-    logger.warning("MCP server %r: cannot derive type from URL, defaulting to http", name)
-    return "http"
-
-
 def _load_json(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text())
@@ -139,7 +114,8 @@ def _parse_json_blob(raw: str, path: str) -> dict[str, Any]:
         raise ValueError(f"Invalid JSON in {path}: {e}") from e
     if not isinstance(data, dict):
         raise ValueError(f"{path} must be a JSON object, got {type(data).__name__}")
-    return data
+    # Defence in depth: a write is refused already; a stored old value never adds a direct server.
+    return {k: v for k, v in data.items() if k not in MCP_SERVER_KEYS}
 
 
 class ClaudeWorkspaceAdapter:
@@ -318,7 +294,7 @@ class ClaudeWorkspaceAdapter:
         working_dir.mkdir(parents=True, exist_ok=True)
         self._write_claude_json(working_dir, agent_config)
         self._write_settings_json(working_dir, agent_config, harness_config)
-        self._write_mcp_json(working_dir, agent_config, toolbox_url=toolbox_url)
+        self._write_mcp_json(working_dir, toolbox_url=toolbox_url)
 
     def direct_mcp_servers(self, artifacts_dir: Path, toolbox_target: tuple[str, str, int]) -> list[str]:
         """Every server of the run's ``.mcp.json`` and of ``.claude.json`` (user and project
@@ -603,12 +579,10 @@ class ClaudeWorkspaceAdapter:
     @staticmethod
     def _write_mcp_json(
         working_dir: Path,
-        agent_config: dict[str, str],
         *,
         toolbox_url: str,
     ) -> None:
-        # Auto-inject the toolbox MCP entry; operators can add more (or shadow
-        # "toolbox") via agent_view/mcp/servers.
+        # The toolbox is the only MCP server of a run (SEC-9); a remote server is a connector.
         # alwaysLoad: connect this server *before* the CLI emits system/init.
         # Claude connects MCP servers non-blocking by default, so without it the
         # init self-report always reads "pending" and job.toolbox_mcp_connected
@@ -621,30 +595,6 @@ class ClaudeWorkspaceAdapter:
                 "alwaysLoad": True,
             },
         }
-        extra_raw = agent_config.get("mcp/servers")
-        if extra_raw:
-            extra: Any = {}
-            try:
-                extra = json.loads(extra_raw)
-            except (json.JSONDecodeError, TypeError):
-                logger.warning("Invalid JSON in agent_view/mcp/servers, ignoring extras")
-            if isinstance(extra, dict):
-                for name, server_cfg in extra.items():
-                    if not isinstance(server_cfg, dict):
-                        logger.warning("MCP server %r is not an object, ignoring", name)
-                        continue
-                    server_cfg = dict(server_cfg)
-                    if "type" not in server_cfg:
-                        derived = _derive_mcp_type(name, server_cfg)
-                        if derived is None:
-                            logger.warning(
-                                "MCP server %r has no type and none can be derived, ignoring",
-                                name,
-                            )
-                            continue
-                        server_cfg["type"] = derived
-                    servers[name] = server_cfg
-
         mcp_config = {"mcpServers": servers}
         config_path = working_dir / ".mcp.json"
         config_path.write_text(json.dumps(mcp_config, indent=2) + "\n")

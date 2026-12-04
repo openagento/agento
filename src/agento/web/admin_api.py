@@ -157,6 +157,10 @@ def disable_credential(req: Request) -> Response:
     return _credential_write(req, data.do_deregister_credential)
 
 
+def enable_credential(req: Request) -> Response:
+    return _credential_write(req, data.do_enable_credential)
+
+
 def _registration_modes() -> dict[str, set[str]]:
     # From the di.json declarations, without importing a harness module (web loads none) (PLC).
     from agento.framework.harness import enumerate_harness_declarations
@@ -314,7 +318,7 @@ def tools(req: Request) -> Response:
     if isinstance(scope, Response):
         return scope
     admin = _is_admin(req)
-    extra = ("catalog",) if admin else ()
+    extra = ("catalog", "review_needed") if admin else ()
     return Response(200, [{"toolset": toolset, "tools": [{k: getattr(t, k) for k in _TOOL_KEYS + extra} for t in items]}
                           for toolset, items in data.get_tool_states(req.conn, *scope, with_catalog=admin)])
 
@@ -645,6 +649,7 @@ ROUTES: list[Route] = [
     _r("POST", _CRED + "/priority", set_credential_priority, json_body=True, acl=_CRED_EDIT),
     _r("POST", _CRED + "/clear-error", clear_credential_error, acl=_CRED_EDIT),
     _r("POST", _CRED + "/disable", disable_credential, acl=_CRED_EDIT),
+    _r("POST", _CRED + "/enable", enable_credential, acl=_CRED_EDIT),
     _r("POST", _CRED + "/login", start_credential_login, acl=_CRED_EDIT),
     _r("GET", _LOGIN, credential_login_state, acl=_LOGIN_ACL),
     _r("POST", _LOGIN + "/code", credential_login_code, json_body=True, acl=_LOGIN_ACL),

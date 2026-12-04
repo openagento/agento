@@ -17,6 +17,7 @@ import shutil
 from pathlib import Path
 
 from agento.framework.agent_manager.models import CredentialRecord
+from agento.framework.config_validation import MCP_SERVER_KEYS
 from agento.framework.harness import ToolboxConnectionSpec, is_toolbox_endpoint, toolbox_origin
 from agento.framework.harness.run_scope import scope_toolbox_url, toolbox_auth
 
@@ -65,7 +66,7 @@ class PiWorkspaceAdapter:
                 )
             # Shallow on purpose: Agento generates exactly one top-level key here, so
             # there is no nested block an operator could half-overwrite.
-            settings.update(extra)
+            settings.update({k: v for k, v in extra.items() if k not in MCP_SERVER_KEYS})
         (pi_home / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
 
         # NOT AGENTS.md. `workspace_build/builder.py` already writes it into the build

@@ -3,13 +3,12 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type ComponentPropsWithRef, type ReactNode, type SyntheticEvent } from "react";
 import { TriangleAlert } from "lucide-react";
 import {
-  ActionIcon, Alert, Anchor, Group, Input, Loader, Modal, NumberInput, PasswordInput, Popover, SegmentedControl, Select, Stack, Text, Tooltip,
+  ActionIcon, Alert, Anchor, Group, Input, Modal, NumberInput, PasswordInput, Popover, SegmentedControl, Select, Text, Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { apiFetch, errorCode, useCan, useErrorText, useMutation, useQuery, useQueryClient } from "@agento/api";
-import { Button, CopyButton, EmptyState, ErrorState, LoadingState, TextField, useFormat, useT, type Translate } from "@agento/ui";
+import { BusyLine, Button, CopyButton, EmptyState, ErrorState, LoadingState, SuccessMark, TextField, useFormat, useT, type Translate } from "@agento/ui";
 import type { Credential } from "./Credentials";
-import css from "./Credentials.module.css";
 
 export interface Login {
   status: "pending" | "starting" | "waiting" | "verifying" | "done" | "failed" | "cancelled";
@@ -94,12 +93,7 @@ function CodeForm({ loginId }: { loginId: number }) {
   );
 }
 
-const busy = (text: string, more?: ReactNode) => (
-  <Stack gap="xs" role="status">
-    <Group gap="xs"><Loader size="xs" /><Text>{text}</Text></Group>
-    {more}
-  </Stack>
-);
+const busy = (text: string, more?: ReactNode) => <BusyLine text={text} more={more} />;
 
 /** One login, from its start to its end. `saving`: an API key, which has no page to open.
  *  `onDone` gets the login once, when it ends (done, failed or cancelled). */
@@ -149,13 +143,7 @@ export function LoginSteps({ loginId, startError, onRetry, onDone, saving = fals
   );
   else if (l.status === "verifying") body = busy(t("credentials.login.checking"));
   else if (l.status === "done") body = (
-    <div className={css.done} role="status">
-      <svg className={css.mark} viewBox="0 0 52 52" aria-hidden="true">
-        <circle cx="26" cy="26" r="23" pathLength={1} />
-        <path d="M15 27l7 7 15-15" pathLength={1} />
-      </svg>
-      <Text>{t("credentials.login.done")}</Text>
-    </div>
+    <SuccessMark><Text>{t("credentials.login.done")}</Text></SuccessMark>
   );
   else body = <><Text>{loginFailure(t, l)}</Text>{retry(l.error_code === "label_taken" ? t("credentials.add.change_name") : t("credentials.login.retry"))}</>;
   return (

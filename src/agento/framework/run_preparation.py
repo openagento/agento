@@ -350,7 +350,7 @@ def materialize_run_workspace(
             materialize_ssh_public_identity(artifacts_dir, resolved)
 
     if runtime.harness:
-        from .harness import persistent_home_paths_for, workspace_adapter_for
+        from .harness import persistent_home_paths_for, refuse_direct_mcp_servers, workspace_adapter_for
         persistent_paths = persistent_home_paths_for(runtime.harness)
         if persistent_paths:
             state_root = ensure_state_dir(
@@ -382,5 +382,9 @@ def materialize_run_workspace(
             # credential that is now disabled, errored or deregistered.
             writer = workspace_adapter_for(runtime.harness)
             writer.remove_credentials(artifacts_dir)
+
+        # The last step, over the files the run will use: a direct MCP server bypasses the
+        # toolbox, so the run does not start (SEC-9). Job and interactive run share this one place.
+        refuse_direct_mcp_servers(workspace_adapter_for(runtime.harness), runtime.harness, artifacts_dir, toolbox_url)
 
     return artifacts_dir, artifacts_dir

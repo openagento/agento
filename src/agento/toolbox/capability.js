@@ -54,11 +54,14 @@ function jsonColumn(v) {
 
 // The test policy twin of framework/test_run.py validate_stored_policy (fixture
 // tests/fixtures/test_policies.json): a legacy `{stub, real}` object or a resolved v2 object.
-const MAX_STUBBED = 1000;
+export const MAX_STUBBED = 1000;
 const MAX_KNOWN = 2000;
 const MAX_LABELS = 200;
 const LEGACY_KEYS = ['stub', 'real'];
 const V2_LIST_BOUNDS = { stub: MAX_STUBBED, real: MAX_KNOWN, stub_labels: MAX_LABELS, unstub: MAX_KNOWN, known: MAX_KNOWN };
+// `bound` is optional: a policy resolved before dynamic tools has none. Each entry is
+// `<module>/<tool>@<module_tool.id>:<contract_hash>`, the declaration a dynamic tool resolved to (SEC-9).
+const BOUND_KEY = 'bound';
 const POLICY_ENVELOPE_TAG = 'agento-test-policy';
 
 const isStringList = (v, max = Infinity) => Array.isArray(v) && v.length <= max && v.every(x => typeof x === 'string');
@@ -77,8 +80,11 @@ function validLegacyPolicy(test) {
 function validV2Policy(test) {
   const keys = Object.keys(test);
   const listKeys = Object.keys(V2_LIST_BOUNDS);
-  if (test.v !== 2 || keys.length !== listKeys.length + 1 || !keys.every(k => k === 'v' || listKeys.includes(k))) return false;
+  const hasBound = Object.hasOwn(test, BOUND_KEY);
+  if (test.v !== 2 || keys.length !== listKeys.length + 1 + (hasBound ? 1 : 0)
+    || !keys.every(k => k === 'v' || k === BOUND_KEY || listKeys.includes(k))) return false;
   if (!listKeys.every(k => isStringList(test[k], V2_LIST_BOUNDS[k]))) return false;
+  if (hasBound && !isStringList(test[BOUND_KEY], MAX_KNOWN)) return false;
   const known = new Set(test.known);
   return disjoint(test.stub, test.real) && test.unstub.every(id => known.has(id));
 }

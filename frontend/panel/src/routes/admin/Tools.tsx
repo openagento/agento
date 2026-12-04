@@ -32,7 +32,7 @@ export function Tools() {
   const enablement = (
     <div className="ag-stack">
       <ScopePicker />
-      <EnablementTree listKey="admin-tools" url="/api/admin/tools" groupsOf={groupsOf} toolRisk
+      <EnablementTree listKey="admin-tools" url="/api/admin/tools" groupsOf={groupsOf} toolRisk poll
         emptyTitle={t("tools.empty.title")} emptyText={t("tools.empty.text")} />
     </div>
   );

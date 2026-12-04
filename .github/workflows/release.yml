@@ -37,6 +37,11 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
       - uses: astral-sh/setup-uv@v4
       - run: uv sync --group dev
+      # The connector flow tests start the toolbox's Node modules, so its dependencies must be installed first.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: cd src/agento/toolbox && npm ci
       - run: uv run ruff check src/ tests/
       # Service containers accept no command override, so set at runtime what
       # the compose template sets: max_connections 600 (default is 151) and a

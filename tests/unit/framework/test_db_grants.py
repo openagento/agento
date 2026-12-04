@@ -56,6 +56,11 @@ class TestToolboxAllowList:
             "schedule": "SELECT, INSERT, UPDATE",
             "schedule_member": "SELECT",
             "schedule_audit": "INSERT",
+            "mcp_connector": "SELECT, UPDATE",
+            "mcp_connector_tool": "SELECT, INSERT, UPDATE",
+            "module_tool": "SELECT, INSERT, UPDATE",
+            "tool_catalog": "SELECT, INSERT, UPDATE",
+            "schema_migration": "SELECT",
         }
 
 
@@ -136,3 +141,27 @@ class TestSetupUpgradeCommand:
         config, grants = self._run(monkeypatch, migrate_password="")
         assert config.mysql_user == "agento_backend"
         grants.assert_not_called()
+
+
+class TestToolboxSqlIsGranted:
+    """Class guard: every table + privilege the toolbox JS SQL names is in TOOLBOX_GRANTS (found by text scan)."""
+
+    def test_every_table_the_toolbox_sql_names_is_granted(self):
+        import re
+        from pathlib import Path
+
+        root = Path(db_grants.__file__).parent.parent
+        tables = set()
+        for sql in [*root.glob("framework/sql/*.sql"), *root.glob("modules/*/sql/*.sql")]:
+            tables |= set(re.findall(r"CREATE TABLE(?: IF NOT EXISTS)?\s+`?(\w+)", sql.read_text(), re.I))
+        js_files = [f for pattern in ("toolbox/*.js", "toolbox/**/*.js", "modules/*/toolbox/**/*.js")
+                    for f in root.glob(pattern) if "node_modules" not in f.parts and "tests" not in f.parts]
+        missing = set()
+        for js in js_files:
+            text = js.read_text()
+            for keyword, privilege in (("FROM", "SELECT"), ("JOIN", "SELECT"), ("INSERT INTO", "INSERT"),
+                                       ("UPDATE", "UPDATE"), ("DELETE FROM", "DELETE")):
+                for table in re.findall(rf"\b{keyword}\s+`?(\w+)", text):
+                    if table in tables and privilege not in db_grants.TOOLBOX_GRANTS.get(table, ""):
+                        missing.add((table, privilege, js.name))
+        assert not missing, sorted(missing)

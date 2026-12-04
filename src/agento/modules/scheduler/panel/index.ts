@@ -7,7 +7,7 @@ const scheduler: PanelModule = {
   id: "scheduler",
   availability: { probe: "/api/scheduler/schedules" },
   routes: [
-    { path: "/schedules", nav: "Schedules", load: () => import("./SchedulesPage.tsx") },
+    { path: "/schedules", nav: "Schedules", icon: "calendar", load: () => import("./SchedulesPage.tsx") },
     { path: "/schedules/:id", load: () => import("./ScheduleForm.tsx") },
   ],
 };

@@ -6,7 +6,7 @@
     {"title": "Credentials", "leaves": [
       {"id": "admin.credentials", "title": "View"},
       {"id": "admin.credentials.create", "title": "Add"},
-      {"id": "admin.credentials.edit", "title": "Sign in, clear error, disable, priority"}
+      {"id": "admin.credentials.edit", "title": "Sign in, clear error, enable, disable, priority"}
     ]},
     {"title": "Tools", "leaves": [
       {"id": "admin.tools", "title": "View"},

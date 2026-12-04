@@ -53,9 +53,8 @@ appears when the message completes.
 **Never put a credential in this field.** It is stored unencrypted in `core_config_data`
 (a `runtime_config_fields` entry may not be `obscure`), it is readable with
 `config:get` / `config:list`, and it is written into a file inside the agent container —
-which by design holds no credential. Native keys that take a secret
-(`mcp_servers.*.http_headers`) have no supported use here; MCP credentials belong in the
-Toolbox.
+which by design holds no credential. `mcp_servers` is refused in this field (a remote MCP server is a connector, see
+[mcp_gateway.md](mcp_gateway.md)). MCP credentials belong in the Toolbox.
 
 | | |
 |---|---|

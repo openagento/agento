@@ -1,5 +1,6 @@
-/* The re-login success mark: the circle draws in, then the tick. The color is a theme variable (UI-1). */
-.done { display: flex; flex-direction: column; align-items: center; gap: var(--mantine-spacing-sm); }
+/* The success mark of a dialog that ends well (a login, a connector): the circle draws in, then the tick.
+   The color is a theme variable (UI-1). Panel only: a miniapp has no such dialog, so no .ag-* twin (UI-2). */
+.done { display: flex; flex-direction: column; align-items: center; gap: var(--mantine-spacing-sm); text-align: center; }
 .mark { width: 64px; height: 64px; color: var(--mantine-color-green-6); }
 .mark circle, .mark path {
   fill: none;

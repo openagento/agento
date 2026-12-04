@@ -10,6 +10,7 @@
     "conversation": "rozm[oó]w",
     "skill": "umiejętnoś",
     "priority": "priorytet",
-    "API key": "klucz\\p{L}* API"
+    "API key": "klucz\\p{L}* API",
+    "connector": "konektor"
   }
 }

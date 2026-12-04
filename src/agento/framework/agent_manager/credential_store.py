@@ -314,6 +314,23 @@ def deregister_credential(
     return found
 
 
+def enable_credential(
+    conn: pymysql.Connection,
+    credential_id: int,
+    logger: logging.Logger | None = None,
+) -> bool:
+    """Undo ``deregister_credential``. Health (``status``, cooldown, lease) stays as it was. Returns True if found."""
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE credential SET enabled = TRUE, updated_at = NOW() WHERE id = %s",
+            (credential_id,),
+        )
+        found = cur.rowcount > 0
+    if logger:
+        logger.info(f"Enabled credential: id={credential_id} found={found}")
+    return found
+
+
 _NO_PAYLOAD_COLUMNS = (
     "id, agent_type, scope, type, label, token_limit, enabled, status, priority, error_msg, "
     "error_source, expires_at, throttled_until, lease_owner, leased_until, used_at, created_at, updated_at, "

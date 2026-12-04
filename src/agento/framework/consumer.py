@@ -52,6 +52,7 @@ from .channels.registry import get_channel
 from .consumer_config import ConsumerConfig
 from .database_config import DatabaseConfig
 from .db import get_connection
+from .declared_tools import declared_tools
 from .defer import close_stretch, defer_seconds, open_or_bump_stretch
 from .event_manager import get_event_manager
 from .events import (
@@ -82,7 +83,6 @@ from .execution_hooks import (
     RunProfile,
     finalize_execution,
     mint_execution_id,
-    record_tool_risk,
     resolve_resume_session,
 )
 from .harness import (
@@ -90,7 +90,6 @@ from .harness import (
     McpInitReport,
     RunRequest,
     RunResult,
-    detect_direct_mcp_servers,
     find_harness,
     get_harness,
     get_harness_config,
@@ -113,7 +112,7 @@ from .test_run import (
     resolve_test_policy,
 )
 from .threads import line_blocked, line_defer_ms, lock_thread, place_claim, resolve_resume
-from .tool_risk import assess_run, with_direct
+from .tool_risk import assess_run
 from .toolbox_capability import (
     KIND_INTERNAL_REST,
     KIND_MCP_JOB,
@@ -947,6 +946,7 @@ class Consumer:
         """
         manifests = get_manifests()
         try:
+            manifests = declared_tools(conn, manifests)
             snapshot = load_label_snapshot(conn, manifest_tool_keys(manifests))
         except Exception as exc:
             if job.test_config is not None:
@@ -959,21 +959,6 @@ class Consumer:
                     cur.execute("UPDATE job SET test_config = %s WHERE id = %s", (json.dumps(policy), job.id))
                 job.test_config = policy
         return assess_run(conn, job.agent_view_id, job.test_config, snapshot, manifests)
-
-    def _record_direct_servers(self, job: Job, harness: str, artifacts_dir, toolbox_url: str,
-                               tool_risk: dict) -> None:
-        """Add the harness's direct MCP servers to the assessment, once, from the files the
-        run will use. A failure leaves the minted ``direct: "pending"`` (SEC-6: class only)."""
-        try:
-            direct = (detect_direct_mcp_servers(workspace_adapter_for(harness), artifacts_dir, toolbox_url)
-                      if artifacts_dir is not None else None)
-            with self._db() as conn:
-                if record_tool_risk(conn=conn, execution_id=job.execution_id,
-                                    tool_risk=with_direct(tool_risk, direct)):
-                    conn.commit()
-        except Exception as exc:
-            self.logger.warning("Could not record the direct MCP servers: %s", type(exc).__name__,
-                                extra={"job_id": job.id})
 
     def _resolve_run_runtime(self, conn, job: Job) -> AgentViewRuntime:
         """The effective harness/provider/model for THIS run, persisted on the row.
@@ -1165,8 +1150,6 @@ class Consumer:
             except Exception as exc:
                 redact_exception(exc, capability_token, rest_capability_token)
                 raise
-            if job.execution_id is not None:
-                self._record_direct_servers(job, harness, artifacts_dir, toolbox_url, tool_risk)
             if home_dir is None:
                 # No agent_view: a private HOME the runner gives the run uid, never
                 # `/workspace` itself; removed in the outer `finally`.

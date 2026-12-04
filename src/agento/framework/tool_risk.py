@@ -5,8 +5,9 @@ labels: ``private-data``, ``untrusted-content`` and ``external-communication``. 
 the toolbox gate for the run's view (``is_enabled`` + ``requires``) and the dispatcher's
 stub decision for the run's test policy: a stubbed or refused tool supplies nothing.
 
-Written twice: at the execution mint (``direct: "pending"``) and once after the workspace,
-when the harness has reported the MCP servers that bypass the toolbox (``with_direct``).
+Written once, at the execution mint. A run whose config holds an MCP server that bypasses the
+toolbox does not start (``refuse_direct_mcp_servers``), so the field ``direct`` is always ``recorded``
+and ``uncovered`` is empty. Both stay in the shape because older rows carry them.
 An error never blocks a run: it is recorded as the error object.
 """
 from __future__ import annotations
@@ -15,10 +16,12 @@ import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+from .declared_tools import DynamicTool
 from .module_loader import ModuleManifest
 from .test_run import (
     LabelSnapshot,
     SnapshotTooLarge,
+    bound_entry,
     default_labels_by_tool,
     effective_labels,
     is_stubbed,
@@ -29,7 +32,6 @@ logger = logging.getLogger(__name__)
 
 VERSION = 1
 MAX_CATEGORY_NAMES = 50
-MAX_UNCOVERED = 20
 CONDITIONAL = "conditional"
 NOTE_MODULES_CHANGED = "modules_changed"
 NOTE_CONDITIONAL = "conditional_tools"
@@ -43,6 +45,9 @@ class AssessTool:
     default_labels: frozenset[str]
     labels: frozenset[str]
     conditional: bool
+    # A tool built from a `module_tool` row: its LIVE `<module>/<tool>@<id>:<hash>`, which a frozen policy must bind (SEC-9).
+    dynamic: str | None = None
+    is_dynamic: bool = False
 
 
 def bounded(names: Iterable[str], limit: int) -> list[str]:
@@ -56,7 +61,7 @@ def error_assessment(exc: BaseException | None = None) -> dict:
     if exc is not None:
         logger.warning("Tool risk assessment failed: %s", type(exc).__name__)
     return {"v": VERSION, "trifecta": False, "tool_coverage": "error", "coverage": "error",
-            "direct": "pending", "categories": {}, "uncovered": [],
+            "direct": "recorded", "categories": {}, "uncovered": [],
             "notes": [NOTE_SNAPSHOT_TOO_LARGE] if isinstance(exc, SnapshotTooLarge) else []}
 
 
@@ -68,7 +73,8 @@ def assess(tools: Sequence[AssessTool], available: set[str], policy: dict | None
            modules_changed: bool) -> dict:
     """The mint-time assessment. Pure."""
     counted = [t for t in tools
-               if t.name in available and is_stubbed(policy, t.id, t.default_labels) is False]
+               if t.name in available
+               and is_stubbed(policy, t.id, t.default_labels, dynamic=t.dynamic, is_dynamic=t.is_dynamic) is False]
     notes = []
     tool_coverage = "complete"
     if modules_changed:
@@ -84,30 +90,21 @@ def assess(tools: Sequence[AssessTool], available: set[str], policy: dict | None
         trifecta = False
     return {
         "v": VERSION, "trifecta": trifecta, "tool_coverage": tool_coverage,
-        "coverage": _coverage(tool_coverage, None, pending=True), "direct": "pending",
+        "coverage": tool_coverage, "direct": "recorded",
         "categories": {key: bounded((t.name for t in counted if key in t.labels), MAX_CATEGORY_NAMES)
                        for key in RISK_KEYS},
         "uncovered": [], "notes": notes,
     }
 
 
-def _coverage(tool_coverage: str, direct: list[str] | None, *, pending: bool = False) -> str:
-    if tool_coverage == "error":
-        return "error"
-    if pending or tool_coverage == "incomplete" or direct is None or direct:
-        return "incomplete"
-    return "complete"
-
-
-def with_direct(tool_risk: dict, direct: list[str] | None) -> dict:
-    """The assessment after the workspace: ``direct`` is the harness's report of the MCP
-    servers that bypass the toolbox, ``None`` when the harness cannot tell. Pure."""
-    return {**tool_risk, "direct": "recorded", "uncovered": bounded(direct or (), MAX_UNCOVERED),
-            "coverage": _coverage(tool_risk["tool_coverage"], direct)}
-
-
 def assess_tools(manifests: Iterable[ModuleManifest], snapshot: LabelSnapshot) -> list[AssessTool]:
-    """Every bootstrapped tool with its manifest defaults and its effective labels."""
+    """Every bootstrapped tool a run can call, with its manifest defaults and its effective labels.
+
+    A connector master switch is no such tool: the toolbox registers no handler for it, so its
+    labels supply nothing. It stays a link of the ``requires`` chain (``effective_tools_for_view``).
+    """
+    from .tool_enablement import is_master_switch
+
     manifests = list(manifests)
     defaults = default_labels_by_tool(manifests)
     labels = effective_labels(manifests, snapshot, defaults=defaults)
@@ -115,15 +112,20 @@ def assess_tools(manifests: Iterable[ModuleManifest], snapshot: LabelSnapshot) -
         f"{m.name}/{t['name']}" for m in manifests for t in m.tools
         if isinstance(t, dict) and t.get("availability") == CONDITIONAL
     }
+    masters = {f"{m.name}/{t['name']}" for m in manifests for t in m.tools if is_master_switch(t)}
+    dynamic = {f"{m.name}/{t['name']}": bound_entry(m, t) for m in manifests for t in m.tools
+               if isinstance(t, DynamicTool) and f"{m.name}/{t['name']}" not in masters}
     return [AssessTool(id=tid, name=tid.partition("/")[2], default_labels=defaults[tid],
-                       labels=labels[tid], conditional=tid in conditional)
-            for tid in defaults]
+                       labels=labels[tid], conditional=tid in conditional,
+                       dynamic=dynamic.get(tid), is_dynamic=tid in dynamic)
+            for tid in defaults if tid not in masters]
 
 
 def assess_run(conn, agent_view_id: int | None, policy: dict | None, snapshot: LabelSnapshot | None,
                manifests: Iterable[ModuleManifest], *, error: BaseException | None = None) -> dict:
     """The mint-time assessment of one claim; never raises.
 
+    ``manifests`` are the claim's merged declarations (``declared_tools``), read once.
     ``snapshot`` is the claim's one label snapshot; ``None`` with ``error`` when reading it
     failed. A run with no agent_view gets no toolbox capability, so it has no tool.
     """
@@ -134,7 +136,8 @@ def assess_run(conn, agent_view_id: int | None, policy: dict | None, snapshot: L
     try:
         tools = assess_tools(manifests, snapshot)
         available = (set() if agent_view_id is None
-                     else effective_tools_for_view(conn, agent_view_id, {t.name for t in tools}))
+                     else effective_tools_for_view(conn, agent_view_id, {t.name for t in tools},
+                                                  manifests=manifests))
         return assess(tools, available, policy, modules_changed=modules_changed_since_bootstrap())
     except Exception as exc:
         return error_assessment(exc)

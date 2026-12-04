@@ -137,6 +137,13 @@ Before any of this, every toolbox route has two rate limits (`src/agento/toolbox
 60 authentication failures (401/403) per client address per minute, and 600 requests per capability
 per minute. Past a limit the toolbox answers 429, with no audit row.
 
+On `POST /internal/tools/{name}:invoke`, a `tool_error` body MAY carry `error.reason`. It is optional: the dispatcher sets
+it only when the tool gives a valid reason token (a fixed code word such as `result_too_large`, matched by a strict
+pattern), and never copies text from an upstream server. A caller must work without it.
+
+The connector test and sync routes (`/admin/mcp_gateway/{test,sync}`) are a separate contract: they answer with a
+top-level `code`, which the backend turns into the panel and CLI sentence. They do not read `error.reason`.
+
 A body that is not JSON gets 400 and no audit row, because no execution started. On MCP the
 same outcomes come back as a `CallToolResult` with `isError: true`.
 

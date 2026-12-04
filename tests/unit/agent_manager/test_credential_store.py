@@ -15,6 +15,7 @@ from agento.framework.agent_manager.credential_store import (
     deregister_credential,
     earliest_lease_expiry_for_scope,
     earliest_throttle_reset_for_scope,
+    enable_credential,
     find_account_clash,
     get_credential,
     list_credentials,
@@ -195,6 +196,21 @@ class TestDeregisterToken:
         result = deregister_credential(conn, credential_id=999)
 
         assert result is False
+
+
+class TestEnableCredential:
+    def test_sets_enabled_and_leaves_health_alone(self):
+        conn, cursor = _mock_conn(rowcount=1)
+
+        assert enable_credential(conn, credential_id=5) is True
+        sql = cursor.execute.call_args[0][0]
+        assert "UPDATE credential SET enabled = TRUE" in sql
+        assert "status" not in sql
+
+    def test_returns_false_when_not_found(self):
+        conn, _cursor = _mock_conn(rowcount=0)
+
+        assert enable_credential(conn, credential_id=999) is False
 
 
 class TestListTokens:

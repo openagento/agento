@@ -45,6 +45,7 @@ Module manifest — declares metadata, tools, and field schemas. Read by Toolbox
 | `order` | No | Integer sort position within same dependency tier — lower loads earlier. Default: `1000` |
 | `repo` | No | Git repository URL for source code access |
 | `tools` | No | Array of tool definitions |
+| `dynamic_tools` | No | `true` lets the module add tools at run time with `module_tool` rows (the framework reads them fresh, only while the module is enabled). A row is available only after the tool catalog approves its live `contract_hash`; until then it is a declaration only. The native tools plus the rows are at most 1000 (the test policy's stub limit). A manifest tool name must not contain `__`. A row `<c>__<t>` must have `requires` = `<c>`, and a `module_tool` master row `<c>` (no `__`) of the same module must exist; a native master or another connector's master does not count. The `contract_hash` must be 40 hex characters; else the row is skipped. A row named like a manifest tool blocks its whole connector group (that master row and the rows whose `requires` equals its name; `gw___search` requires `gw_`, so a native `gw` does not block it), and the manifest tool stays off until the row is deleted, also while the module is disabled. Default: `false` |
 | `log_servers` | No | SSH log servers for the AI agent |
 
 ## Tool Definition
@@ -55,6 +56,27 @@ Module manifest — declares metadata, tools, and field schemas. Read by Toolbox
 | `name` | Globally unique tool name (registered as MCP tool) |
 | `description` | Shown to the AI agent — include table names, data types |
 | `fields` | Config field schemas (see below) |
+
+### Tool names
+
+A `module.json` tool name must not contain `__`. Only a connector tool (a `module_tool` row) has
+`__`, in the form `<connector>__<tool>`. This is a compatibility break (DECISIONS.md
+D-MCP-GW-NAMES-1): a manifest tool such as `a__b` makes `module:validate` and `setup:upgrade` stop,
+and the toolbox does not register it.
+
+To upgrade a module that has such a tool:
+
+1. Rename the tool in `module.json` and in its `register()` code, for example `a__b` to `a_b`.
+2. Copy each `tools/a__b/is_enabled` value to the new name at each scope where it is set
+   (`config:set tools/a_b/is_enabled <value>`, with the same `--scope`). The old key does not
+   enable the new name.
+3. Change each prompt, skill and test policy that names the old tool.
+4. Run `bin/agento module:validate`, then `bin/agento setup:upgrade`.
+
+Two tool names must also not share an enablement key. The key folds case and `-` to `_`, so `a-b`
+and `a_b` (or `GW` and `gw`) are one key. If an enabled module declares two such names,
+`module:validate` and `setup:upgrade` stop before any DB change. Rename one of the two tools and
+copy its `is_enabled` values, as in steps 1 to 3.
 
 ## Field Types
 
@@ -150,6 +172,7 @@ Each section is optional — include only what your module provides. The `onboar
 | `onboarding` | (single class path string) | Onboarding registry — interactive setup during `setup:upgrade` |
 | `regex_identity_types` | (array of identity-type strings) | Regex-identity-type registry — `is_regex_identity_type(type)` |
 | `schedule_sources` | `name`, `class` | Schedule source registry — `get_source(name)`. See [schedules.md](../architecture/schedules.md#sources) |
+| `dynamic_tool_gates` | `class` | A module with `dynamic_tools` gives the rule that makes its `module_tool` rows available: `accepted(conn, rows) -> set[str]`. `declared_tools()` marks a row not registrable unless it is accepted (the Python twin of the toolbox `dynamicToolGate`). A gate that fails accepts none. |
 | `upgrade_checks` | `name`, `class` | Read-only checks that `setup:upgrade` runs before any schema change; a message stops the upgrade. See [schedules.md](../architecture/schedules.md#upgrade-checks) |
 
 #### `regex_identity_types`

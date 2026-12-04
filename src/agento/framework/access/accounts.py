@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import pymysql
 
 from .. import i18n
+from ..tool_enablement import declared_tool_names
 from . import acl
 from .passwords import MAX_PASSWORD, MIN_PASSWORD, dummy_verify, hash_password, verify_password
 
@@ -382,19 +383,6 @@ def set_password(conn, user_id: int, password: str, *, actor: Actor | None = Non
     update_user(conn, user_id, password=password, actor=actor)
 
 
-def declared_tools(*, enabled_only: bool = False) -> set[str]:
-    """Every tool name a module declares in ``module.json`` ``tools[]``; with ``enabled_only``,
-    of the enabled modules only (what the panel's role tree shows)."""
-    from ..bootstrap import CORE_MODULES_DIR, USER_MODULES_DIR
-    from ..module_discovery import scan_all_modules
-    from ..module_status import filter_enabled
-
-    modules = scan_all_modules(CORE_MODULES_DIR, USER_MODULES_DIR)
-    if enabled_only:
-        modules = filter_enabled(modules)
-    return {t["name"] for m in modules for t in m.tools if t.get("name")}
-
-
 def grantable_operations() -> dict[str, str]:
     """``{id: title}`` of the operations an admin may grant: every ``acl.json`` ``operations``
     entry of the framework and the enabled modules. Admin has the module ones built in
@@ -413,7 +401,7 @@ def _check_scope(workspace_id, agent_view_id) -> None:
         raise AccessError("set exactly one of workspace or agent_view", code="INVALID_REQUEST")
 
 
-def _check_grant(kind: str, name: str, workspace_id, agent_view_id) -> None:
+def _check_grant(conn, kind: str, name: str, workspace_id, agent_view_id) -> None:
     if kind not in GRANT_KINDS:
         raise AccessError(f"grant kind must be one of {', '.join(GRANT_KINDS)}", code="INVALID_REQUEST")
     if name in acl.registry().resources:
@@ -424,14 +412,14 @@ def _check_grant(kind: str, name: str, workspace_id, agent_view_id) -> None:
     _check_scope(workspace_id, agent_view_id)
     if kind == "operation" and name not in (operations := grantable_operations()):
         raise AccessError(f"operation must be one of {', '.join(sorted(operations))}", code="OPERATION_UNKNOWN")
-    if kind == "tool" and name not in declared_tools():
+    if kind == "tool" and name not in declared_tool_names(conn):
         raise AccessError(f"no module declares tool {name!r}", code="TOOL_UNKNOWN", params={"tool": name})
 
 
 def add_grant(conn, role: str, kind: str, name: str, *, workspace_id: int | None = None,
               agent_view_id: int | None = None) -> int:
     """An operator write (CLI): the panel writes through ``set_role_grants``."""
-    _check_grant(kind, name, workspace_id, agent_view_id)
+    _check_grant(conn, kind, name, workspace_id, agent_view_id)
 
     def work(cur):
         _grant_lock(cur)
@@ -528,13 +516,13 @@ def set_role_grants(conn, role: str, *, workspace_id: int | None = None, agent_v
         raise AccessError(f"operation must be one of {', '.join(sorted(operations_known))}", code="OPERATION_UNKNOWN")
     if is_global and want_tools:
         raise AccessError("the admin panel scope takes no tools", code="INVALID_REQUEST")
-    if not is_global and (unknown := sorted(want_tools - declared_tools())):
+    if not is_global and (unknown := sorted(want_tools - declared_tool_names(conn))):
         raise AccessError(f"no module declares tool {unknown[0]!r}", code="TOOL_UNKNOWN", params={"tool": unknown[0]})
     # ponytail: the tree lists the tools of enabled modules only, so a row for a tool of a
     # disabled module is outside this write and kept (it works again when the module does).
     replaceable = {("operation", n) for n in operations_known}
     if not is_global:
-        replaceable |= {("tool", n) for n in declared_tools(enabled_only=True)}
+        replaceable |= {("tool", n) for n in declared_tool_names(conn, enabled_only=True)}
     want = {("tool", n) for n in want_tools} | {("operation", n) for n in want_ops}
 
     def work(cur):

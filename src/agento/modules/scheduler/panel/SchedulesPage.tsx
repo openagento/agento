@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { apiFetch, useErrorText, useMutation, useQueryClient } from "@agento/api";
 import {
-  AppLink, Button, DataTable, EmptyState, PageHeader, RowMenu, SectionHeader, StatusBadge, SwitchField, Timestamp, jobTone, useJobStatusText, useT,
+  Clip, AppLink, Button, DataTable, EmptyState, PageHeader, RowMenu, SectionHeader, StatusBadge, SwitchField, Timestamp, jobTone, useJobStatusText, useT,
   type Column, type Translate,
 } from "@agento/ui";
 import { scheduleUrl, useExplain, useOptions, useSchedules, type Group, type Schedule } from "./api";
@@ -32,7 +32,7 @@ export default function SchedulesPage() {
   const canCreate = (options.data?.agent_views.length ?? 0) > 0;
 
   const columns: Column<Schedule>[] = [
-    { id: "title", header: t("list.column.title"), sortValue: (s) => s.title, cell: (s) => <AppLink to={`/schedules/${s.id}`}>{s.title}</AppLink> },
+    { id: "title", header: t("list.column.title"), sortValue: (s) => s.title, cell: (s) => <Clip text={s.title}><AppLink to={`/schedules/${s.id}`}>{s.title}</AppLink></Clip> },
     { id: "view", header: t("list.column.view"), cell: (s) => s.agent_view_code ?? t("list.no_view") },
     { id: "owner", header: t("list.column.owner"), cell: (s) => s.owner_username ?? t("list.owner_agent") },
     // The preset label, or "Custom" (the server sends the RRULE itself when no preset matches, D-17).

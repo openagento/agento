@@ -26,6 +26,34 @@ class ModuleManifest:
     cron: dict = field(default_factory=dict)  # cron.json (cron job declarations)
     sequence: list[str] = field(default_factory=list)  # Magento-style: modules this depends on
     order: int = 1000  # Sort position within dependency tier
+    dynamic_tools: bool = False  # opt in: `module_tool` rows add tools (declared_tools.py)
+
+
+def select_patch_declaration(file_value, inline):
+    """The data patch declaration of a module: ``data_patch.json`` when it holds something, else the inline
+    ``data_patches`` of module.json, else ``{}``. The loader and ``module:validate`` both call this."""
+    return file_value or inline or {}
+
+
+def patch_declarations(declared) -> tuple[list[dict], list[str]]:
+    """The data patch entries of a ``data_patch.json`` (or inline ``data_patches``) value, and its shape errors.
+
+    ONE parser for the loader (``data_patch.get_all_pending``) and ``module:validate``: ``patches`` is a list
+    of objects that each have a string ``name`` and a string ``class``.
+    """
+    if not isinstance(declared, dict):
+        return [], ["data patches must be a JSON object with a 'patches' list"]
+    patches = declared.get("patches", [])
+    if not isinstance(patches, list):
+        return [], ["'patches' must be a list"]
+    good: list[dict] = []
+    errors: list[str] = []
+    for i, patch in enumerate(patches):
+        if not isinstance(patch, dict) or not isinstance(patch.get("name"), str) or not isinstance(patch.get("class"), str):
+            errors.append(f"patch #{i + 1} must be an object with a string 'name' and a string 'class'")
+        else:
+            good.append(patch)
+    return good, errors
 
 
 def _read_json(path: Path) -> dict | list | None:
@@ -63,10 +91,11 @@ def parse_module_dir(entry: Path) -> ModuleManifest | None:
         tools=data.get("tools", []),
         log_servers=data.get("log_servers", []),
         config=_read_json(entry / "system.json") or data.get("config", {}),
-        data_patches=_read_json(entry / "data_patch.json") or data.get("data_patches", {}),
+        data_patches=select_patch_declaration(_read_json(entry / "data_patch.json"), data.get("data_patches")),
         cron=_read_json(entry / "cron.json") or data.get("cron", {}),
         sequence=data.get("sequence", []),
         order=data.get("order", 1000),
+        dynamic_tools=data.get("dynamic_tools") is True,
     )
 
 

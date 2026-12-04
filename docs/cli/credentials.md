@@ -296,6 +296,8 @@ cannot register a `codex_access_token` (JWT) and cannot replace the key of an ex
 agento credential:deregister 1   # soft-disable (enabled=FALSE); data retained
 ```
 
+The panel (Admin > Credentials) has the **Enable** button for a disabled credential. It sets `enabled` back to TRUE and keeps the status, cooldown and error as they were. The CLI has no command for this yet.
+
 ## Binding a harness + provider to an `agent_view`
 
 The consumer requires `agent_view/harness` to be set — there is no sticky-primary

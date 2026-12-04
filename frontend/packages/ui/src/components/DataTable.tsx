@@ -23,6 +23,13 @@ export interface Column<T extends RowData> {
   prose?: boolean;
 }
 
+/** A value with no bound (a reference, a code, a name) on one line, cut with an ellipsis at the
+ *  column's max width; the full value is the hover title. DataTable clips a text or number cell by
+ *  itself; a cell that is an element (`<code>`, a link) wraps its text in this. */
+export function Clip({ text, children }: { text: string; children?: ReactNode }) {
+  return <div className={css.clip} title={text}>{children ?? text}</div>;
+}
+
 const features = tableFeatures({ rowSortingFeature, sortedRowModel: createSortedRowModel() });
 
 export interface Sort { id: string; desc: boolean }
@@ -109,7 +116,12 @@ export function DataTable<T extends RowData>({ columns, rows, rowKey, loading, e
               {r.getAllCells().map((c) => {
                 const content = cellOf.get(c.column.id)?.(r.original);
                 const wrap = wrapOf.get(c.column.id);
-                return <Table.Td key={c.id}>{wrap ? <div className={wrap}>{content}</div> : content}</Table.Td>;
+                const plain = typeof content === "string" || typeof content === "number";
+                return (
+                  <Table.Td key={c.id}>
+                    {wrap ? <div className={wrap}>{content}</div> : plain ? <Clip text={String(content)} /> : content}
+                  </Table.Td>
+                );
               })}
             </Table.Tr>
           ))}

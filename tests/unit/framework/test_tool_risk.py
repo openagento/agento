@@ -11,7 +11,7 @@ import pytest
 from agento.framework import tool_risk as tr
 from agento.framework.module_loader import ModuleManifest
 from agento.framework.test_run import LabelSnapshot, SnapshotTooLarge
-from agento.framework.tool_risk import AssessTool, assess, assess_run, with_direct
+from agento.framework.tool_risk import AssessTool, assess, assess_run
 
 PD, UC, EC = "private-data", "untrusted-content", "external-communication"
 STUB = "stub-in-test"
@@ -52,29 +52,15 @@ def test_categories_name_the_counted_tools():
     assert risk["categories"] == {PD: ["read"], UC: ["fetch"], EC: ["send"]}
 
 
-def test_pending_until_recorded():
+def test_a_clean_assessment_is_complete():
+    """A run with a direct MCP server does not start (`refuse_direct_mcp_servers`), so the assessment
+    has nothing pending and nothing uncovered."""
     risk = assess(THREE, {"read", "fetch", "send"}, None, modules_changed=False)
-    assert (risk["direct"], risk["coverage"], risk["uncovered"]) == ("pending", "incomplete", [])
-
-
-def test_pending_to_recorded_complete():
-    risk = with_direct(assess(THREE, set(), None, modules_changed=False), [])
-    assert (risk["direct"], risk["coverage"], risk["trifecta"]) == ("recorded", "complete", False)
-
-
-def test_incomplete_when_direct_server():
-    risk = with_direct(assess(THREE, set(), None, modules_changed=False), ["github", "toolbox"])
-    assert (risk["coverage"], risk["uncovered"]) == ("incomplete", ["github", "toolbox"])
-    assert risk["tool_coverage"] == "complete"
-
-
-def test_incomplete_when_harness_unknown():
-    risk = with_direct(assess(THREE, set(), None, modules_changed=False), None)
-    assert (risk["direct"], risk["coverage"], risk["uncovered"]) == ("recorded", "incomplete", [])
+    assert (risk["direct"], risk["coverage"], risk["uncovered"]) == ("recorded", "complete", [])
 
 
 def test_incomplete_still_flags_trifecta():
-    risk = with_direct(assess(THREE, {"read", "fetch", "send"}, None, modules_changed=True), ["x"])
+    risk = assess(THREE, {"read", "fetch", "send"}, None, modules_changed=True)
     assert risk["trifecta"] is True
     assert (risk["tool_coverage"], risk["coverage"], risk["notes"]) == (
         "incomplete", "incomplete", ["modules_changed"])
@@ -85,7 +71,7 @@ def test_conditional_only_category_is_possible():
     risk = assess(tools, {"read", "fetch", "gh_comment"}, None, modules_changed=False)
     assert risk["trifecta"] == "possible"
     assert (risk["tool_coverage"], risk["notes"]) == ("incomplete", ["conditional_tools"])
-    assert with_direct(risk, [])["coverage"] == "incomplete"
+    assert risk["coverage"] == "incomplete"
 
 
 def test_unconditional_cover_wins_over_conditional():
@@ -111,18 +97,11 @@ def test_lists_bounded():
     risk = assess(tools, {t.name for t in tools}, None, modules_changed=False)
     assert len(risk["categories"][PD]) == 51
     assert risk["categories"][PD][-1] == "…+10"
-    uncovered = with_direct(risk, [f"s{i:02}" for i in range(25)])["uncovered"]
-    assert (len(uncovered), uncovered[-1]) == (21, "…+5")
-
-
-def test_with_direct_keeps_error():
-    risk = with_direct(tr.error_assessment(), [])
-    assert (risk["coverage"], risk["tool_coverage"], risk["direct"]) == ("error", "error", "recorded")
 
 
 def test_error_object_shape():
     assert tr.error_assessment() == {
-        "v": 1, "trifecta": False, "tool_coverage": "error", "coverage": "error", "direct": "pending",
+        "v": 1, "trifecta": False, "tool_coverage": "error", "coverage": "error", "direct": "recorded",
         "categories": {}, "uncovered": [], "notes": []}
 
 
@@ -142,7 +121,7 @@ def in_tree():
 
 
 def _run(manifests, snapshot, *, available=None, policy=None, view=3):
-    def gate(_conn, _view, names):
+    def gate(_conn, _view, names, **_):
         return set(names) if available is None else set(names) & available
 
     with patch("agento.framework.tool_enablement.effective_tools_for_view", side_effect=gate), \
@@ -171,6 +150,18 @@ def test_assess_run_follows_the_view_gate(tmp_path, in_tree):
 def test_a_run_without_an_agent_view_has_no_tools(tmp_path, in_tree):
     manifests = [_manifest(tmp_path, "m", [{"name": "all", "labels": [PD, UC, EC]}])]
     assert _run(manifests, _snapshot(), view=None)["trifecta"] is False
+
+
+def test_a_master_switch_is_never_a_callable_tool_of_the_assessment(tmp_path, in_tree):
+    """BUG: the toolbox registers no handler for a connector master switch, so its labels supply
+    nothing. It stays in the enablement chain: the gate still sees its name (`effective_tools_for_view`)."""
+    from agento.framework.declared_tools import DynamicTool
+
+    master = DynamicTool(name="gw", toolset="gw", description="d", requires=None,
+                         labels=[PD, UC, EC], registrable=True)
+    manifest = ModuleManifest(name="gw", version="1", description="", path=tmp_path, tools=[master])
+    risk = _run([manifest], _snapshot())
+    assert (risk["trifecta"], risk["categories"]) == (False, {PD: [], UC: [], EC: []})
 
 
 def test_conditional_from_manifest(tmp_path, in_tree):
@@ -230,3 +221,25 @@ def test_modules_changed_is_incomplete(tmp_path, touched, monkeypatch):
 def test_not_bootstrapped_is_not_changed():
     with patch("agento.framework.bootstrap.bootstrapped_at", return_value=None):
         assert tr.modules_changed_since_bootstrap() is False
+
+
+# ---- a dynamic tool: the same identity rule as the dispatcher (SEC-9) -----------------------------------------------
+
+
+def _dyn(name: str, *labels: str, bound: str = "m/gw__x@5:" + "a" * 40) -> AssessTool:
+    return AssessTool(id=f"m/{name}", name=name, default_labels=frozenset(), labels=frozenset(labels),
+                      conditional=False, dynamic=bound, is_dynamic=True)
+
+
+@pytest.mark.parametrize(("policy", "counted"), [
+    pytest.param(None, True, id="no-policy"),
+    pytest.param(_v2(real=["gw__x"], known=["m/gw__x"], bound=["m/gw__x@5:" + "a" * 40]), True, id="bound-to-the-live-row"),
+    pytest.param(_v2(real=["gw__x"], known=["m/gw__x"], bound=[]), False, id="not-bound"),
+    pytest.param(_v2(real=["gw__x"], known=["m/gw__x"], bound=["m/gw__x@6:" + "a" * 40]), False, id="bound-to-an-older-row"),
+    pytest.param(_v2(real=["gw__x"], known=["m/gw__x"], bound=["m/gw__x@5:" + "b" * 40]), False, id="bound-to-an-older-hash"),
+    pytest.param(_v2(stub=["gw__x"], known=["m/gw__x"]), False, id="stubbed"),
+    pytest.param({"stub": [], "real": ["gw__x"]}, False, id="legacy-policy-never-runs-a-dynamic-tool"),
+])
+def test_a_dynamic_tool_counts_only_when_the_dispatcher_would_run_it(policy, counted):
+    risk = assess([_dyn("gw__x", PD, UC, EC)], {"gw__x"}, policy, modules_changed=False)
+    assert (risk["trifecta"] is True) is counted

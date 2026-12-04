@@ -488,7 +488,8 @@ def test_credentials_send_only_the_allow_list(web, monkeypatch):
 
 
 @pytest.mark.parametrize(("action", "fn"), [("clear-error", "do_reset_credential_error"),
-                                            ("disable", "do_deregister_credential")])
+                                            ("disable", "do_deregister_credential"),
+                                            ("enable", "do_enable_credential")])
 def test_credential_writes(web, monkeypatch, action, fn):
     sign_in_as(monkeypatch, ADMIN)
     write = MagicMock(return_value=True)
@@ -513,14 +514,14 @@ def test_tools_list_has_requires_and_catalog_for_admin_only(web, monkeypatch, us
     admin = user.role == "admin"
     states = MagicMock(return_value=[("fake", [data.EnablementItem(
         "fake_tool", "tools/fake_tool/is_enabled", True, False, blocked_by="fake_switch", requires="fake_switch",
-        catalog=CATALOG if admin else None)])])
+        review_needed=True, catalog=CATALOG if admin else None)])])
     monkeypatch.setattr(data, "get_tool_states", states)
     body = _call(web, "GET", "/api/admin/tools?scope=agent_view&scope_id=3").json()
     assert states.call_args.args[1:] == ("agent_view", 3)
     assert states.call_args.kwargs == {"with_catalog": admin}
     tool = {"name": "fake_tool", "path": "tools/fake_tool/is_enabled", "enabled": True, "explicit_here": False,
             "blocked_by": "fake_switch", "requires": "fake_switch"}
-    assert body == [{"toolset": "fake", "tools": [{**tool, "catalog": CATALOG} if admin else tool]}]
+    assert body == [{"toolset": "fake", "tools": [{**tool, "catalog": CATALOG, "review_needed": True} if admin else tool]}]
 
 
 FINANSE = {"id": 5, "key": "finanse", "name": "Finanse", "protected": False, "usage": 0}

@@ -52,14 +52,18 @@ class ToolListCommand:
             # The status shown is the EFFECTIVE one: a tool whose declared `requires`
             # master is off is unavailable at runtime even when its own key is '1', so
             # printing "enabled (blocked by jira)" would be self-contradictory.
-            from agento.framework.tool_enablement import blocked_by, is_effective, scan_tool_requires
+            from agento.framework.declared_tools import declared_tools
+            from agento.framework.tool_enablement import (
+                blocked_by,
+                is_effective,
+                requires_map,
+                tool_resolver,
+            )
 
-            requires = scan_tool_requires()
+            manifests = declared_tools(conn, get_manifests())
+            requires = requires_map(manifests)
+            resolve = tool_resolver(conn, svc, requires)
 
-            def resolve(tool_name: str) -> bool:
-                return svc.get(f"tools/{tool_name}/is_enabled") == "1"
-
-            manifests = get_manifests()
             tools = []
             for manifest in manifests:
                 for tool in manifest.tools:

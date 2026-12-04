@@ -29,7 +29,6 @@ class ToolDisableCommand:
 
     def execute(self, args: argparse.Namespace) -> None:
         _validate_tool_name(args.tool_name)
-        require_declared_tool(args.tool_name)
 
         from agento.framework.cli.runtime import _load_framework_config
         from agento.framework.db import get_connection
@@ -38,6 +37,7 @@ class ToolDisableCommand:
         db_config, _, _ = _load_framework_config()
         conn = get_connection(db_config)
         try:
+            require_declared_tool(args.tool_name, conn)
             scope, scope_id = _resolve_scope(conn, args)
             path = f"tools/{args.tool_name}/is_enabled"
             scoped_config_set(conn, path, "0", scope=scope, scope_id=scope_id)

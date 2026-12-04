@@ -570,6 +570,24 @@ CREATE TABLE IF NOT EXISTS tool_label_assignment (
     CONSTRAINT fk_tla_label FOREIGN KEY (label_id) REFERENCES tool_label(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS module_tool (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    module VARCHAR(64) NOT NULL,
+    tool_name VARCHAR(50) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    tool_key VARCHAR(50) CHARACTER SET ascii COLLATE ascii_bin
+        GENERATED ALWAYS AS (REPLACE(REPLACE(LOWER(tool_name), '-', '_'), '/', '__')) STORED,
+    toolset VARCHAR(128) NOT NULL,
+    description TEXT NOT NULL,
+    input_schema JSON NOT NULL,
+    requires VARCHAR(50) NULL,
+    default_labels JSON NOT NULL,
+    present TINYINT(1) NOT NULL DEFAULT 1,
+    contract_hash CHAR(40) NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_module_tool_name (tool_name),
+    KEY ix_module_tool_key (tool_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 INSERT IGNORE INTO tool_label (label_key, name, name_norm, is_protected) VALUES
     ('private-data', 'Private data access', 'private data access', 1),
     ('untrusted-content', 'Untrusted content', 'untrusted content', 1),
@@ -641,4 +659,5 @@ INSERT INTO schema_migration (version) VALUES
     ('060_tool_catalog'),
     ('061_user_ui_locale'),
     ('062_credential_login_register'),
-    ('063_account_management');
+    ('063_account_management'),
+    ('064_module_tool');

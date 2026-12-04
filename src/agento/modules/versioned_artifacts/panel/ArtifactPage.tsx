@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { apiFetch, LIVE_REFETCH_MS, useCan, useErrorText, useMutation, useQuery, useQueryClient } from "@agento/api";
 import {
-  AppLink, Button, DataTable, DeleteAction, MakeCurrentAction, PageHeader, SectionHeader, StatusBadge, Timestamp,
+  Clip, AppLink, Button, DataTable, DeleteAction, MakeCurrentAction, PageHeader, SectionHeader, StatusBadge, Timestamp,
   useT, withElements, type Column,
 } from "@agento/ui";
 import { BASE, useArtifacts } from "./api";
@@ -94,8 +94,8 @@ function Approvals({ code }: { code: string }) {
   const columns: Column<Approval>[] = [
     { id: "view", header: t("artifact.approvals.column.view"),
       cell: (a) => <AppLink to={`/apps/${code}?view=${a.agent_view_id}`}>{t("artifact.view_ref", { id: String(a.agent_view_id) })}</AppLink> },
-    { id: "version", header: t("artifact.approvals.column.version"), cell: (a) => <code>{a.approved_version_id}</code> },
-    { id: "actions", header: t("artifact.approvals.column.actions"), cell: (a) => <code>{a.allowed_actions.join(", ")}</code> },
+    { id: "version", header: t("artifact.approvals.column.version"), cell: (a) => <Clip text={a.approved_version_id}><code>{a.approved_version_id}</code></Clip> },
+    { id: "actions", header: t("artifact.approvals.column.actions"), cell: (a) => <Clip text={a.allowed_actions.join(", ")}><code>{a.allowed_actions.join(", ")}</code></Clip> },
     { id: "by", header: t("artifact.approvals.column.approved"), cell: (a) => <>{a.activated_by}, <Timestamp value={a.activated_at} /></> },
   ];
   return (

@@ -232,7 +232,7 @@ See [schedules.md](schedules.md).
 
 `workspace_build_complete_after` fires both for new builds and for skipped builds (when `skipped=True`, the checksum matched an existing ready build). The `skipped` flag lets observers distinguish the two cases.
 
-`workspace_build_check_before` is the freshness gate: `execute_build` short-circuits when the resolved scoped-config checksum matches the on-disk build (~ms). It rebuilds when anything affecting the build changed — provider switch, model, skills, instructions, mcp/servers, persistent-path contract drift across `agento-core` upgrades.
+`workspace_build_check_before` is the freshness gate: `execute_build` short-circuits when the resolved scoped-config checksum matches the on-disk build (~ms). It rebuilds when anything affecting the build changed — provider switch, model, skills, instructions, persistent-path contract drift across `agento-core` upgrades.
 
 ### Skill Lifecycle (Phase 10.5a)
 
@@ -251,6 +251,12 @@ See [schedules.md](schedules.md).
 | `credential_auth_failed_after` | `CredentialAuthFailedEvent` | `scope, credential_id, error_msg, job_id` | A runtime auth failure flips a credential to `status='error'` (permanent poison) |
 | `credential_usage_limited_after` | `CredentialUsageLimitedEvent` | `scope, credential_id, error_msg, reset_at, job_id` | A session/usage/rate limit throttles a credential via `throttled_until` (temporary cooldown; `status` stays `'ok'`) |
 | `credential_auth_throttled_after` | `CredentialAuthThrottledEvent` | `scope, credential_id, error_msg, throttled_until, job_id` | A **transient** auth failure (revoked/stale access token) throttles a credential via `throttled_until` (`status` stays `'ok'`; no poison) |
+
+### Connector status
+
+| Event | Data Class | Fields | When |
+|-------|-----------|--------|------|
+| `connector_status_change_after` | `ConnectorStatusChangeAfter` | `connector_id, identifier, old, new, reason_code` | The status of an MCP connector moved after a test or a sync (one function, `apply_sync_result`, for web, CLI and cron). `app_monitor` alerts on it |
 
 **Removed in v0.17:** the pre-0.15 names (`token_register_after`, `token_refresh_after`,
 `token_auth_failed_after`, `token_usage_limited_after`, `token_auth_throttled_after`) and their

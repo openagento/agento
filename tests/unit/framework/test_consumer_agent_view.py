@@ -29,7 +29,7 @@ def _stub_run_capabilities():
         yield m
 
 
-pytestmark = pytest.mark.usefixtures("builtin_harnesses")
+pytestmark = pytest.mark.usefixtures("builtin_harnesses", "toolbox_only_run_config")
 
 
 @pytest.fixture(autouse=True)
@@ -105,10 +105,6 @@ def _make_runtime_with_agent_view(
         model=model,
         priority=50,
         scoped_overrides=scoped_overrides or {
-            "agent_view/mcp/servers": (
-                '{"toolbox": {"type": "sse", "url": "http://toolbox:3001/sse"}}',
-                False,
-            ),
             "agent_view/model": ("opus-4", False),
         },
     )
@@ -310,7 +306,7 @@ class TestRunJobWithAgentView:
 
         mcp_config = json.loads((wd / ".mcp.json").read_text())
         url = mcp_config["mcpServers"]["toolbox"]["url"]
-        assert url == "http://toolbox:3001/sse"
+        assert url == "http://toolbox:3001/mcp"
         assert "agent_view_id" not in url
         assert "cap=" not in url
 

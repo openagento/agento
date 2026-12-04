@@ -133,7 +133,6 @@ def test_claim_tool_policy_scale(conn, view, int_db_config, int_consumer_config,
                                        credential_id=None, tool_risk=tool_risk))
                 assert consumer._issue_run_capabilities(c, job) is not None
             assert job.execution_id is not None
-            consumer._record_direct_servers(job, "claude", None, "http://toolbox:3001", tool_risk)
         except BaseException as exc:
             errors.append(exc)
 
@@ -146,7 +145,7 @@ def test_claim_tool_policy_scale(conn, view, int_db_config, int_consumer_config,
     assert not errors, errors[:3]
     assert len(calls) == N and len(set(calls)) == N
     assert all(assessed[t] is loaded[t] for t in loaded) and len(assessed) == N
-    assert len(recorded) == N and len(set(recorded)) == N
+    assert recorded == []  # the mint is the only write: a direct server refuses the run instead
     assert _checksum(conn) == before
     with conn.cursor() as cur:
         cur.execute("SELECT test_config FROM toolbox_capability WHERE job_id IS NOT NULL")

@@ -41,12 +41,8 @@ const DEFAULT_VISIBLE = ["id", "type", "status", "view", "ref", "created", "dura
 // Per browser: a viewer's convenience, not shared state. Mantine's hook catches a storage that throws.
 const STORAGE_KEY = "agento.admin.jobs.columns";
 
-// A free-text value (reference, type, view, error class) has no bound: one long id would push the
-// whole grid wide. It is cut to one line with an ellipsis, and the full value is the tooltip.
-const CLIP = "16rem";
-const clip = (v: string | null | undefined) => (
-  <Text size="sm" truncate maw={CLIP} title={v ?? undefined}>{v ?? "—"}</Text>
-);
+// A free-text value (reference, type, view, error class) is a string cell: DataTable clips it.
+const clip = (v: string | null | undefined) => v ?? "—";
 // The columns the API sends but the Dashboard does not have (JobRow fields only).
 const extraColumns = (t: Translate, count: (v: number | null) => string): Column<JobRow>[] => [
   { id: "source", header: t("jobs.column.source"), cell: (j) => clip(j.source), sortValue: (j) => j.source },

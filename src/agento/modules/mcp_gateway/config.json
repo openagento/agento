@@ -1,0 +1,8 @@
+{
+  "limits/connect_timeout_s": 10,
+  "limits/call_timeout_s": 60,
+  "limits/discovery_timeout_s": 30,
+  "limits/max_concurrent_per_connector": 10,
+  "limits/max_result_bytes": 1048576,
+  "network/allowed_private_hosts": ""
+}

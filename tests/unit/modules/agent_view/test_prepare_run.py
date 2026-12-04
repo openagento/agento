@@ -105,7 +105,7 @@ def writer_stub():
 
 def _run_command(
     args, runtime, token, builder, writer, home, working_dir, *,
-    return_mocks=False, harness=None, resolver_out=None,
+    return_mocks=False, harness=None, resolver_out=None, materialize_error=None,
 ):
     """Drive the command's ``execute`` with all heavy deps mocked."""
     from agento.modules.agent_view.src.commands.prepare_run import (
@@ -128,7 +128,7 @@ def _run_command(
         "agento.framework.agent_manager.credential_resolver.CredentialResolver",
     ) as MockResolver, patch(
         "agento.framework.run_preparation.materialize_run_workspace",
-        return_value=(home, working_dir),
+        return_value=(home, working_dir), side_effect=materialize_error,
     ) as mock_materialize, patch(
         "agento.framework.harness.workspace_adapter_for", return_value=writer,
     ), patch(
@@ -408,29 +408,26 @@ class TestAgentViewPrepareRunCommand:
         mock_issue.assert_not_called()
         assert message in capsys.readouterr().err
 
-    @pytest.mark.parametrize(("direct", "message"), [
-        (["other"], "direct MCP server 'other' cannot be stubbed"),
-        (None, "harness 'claude' cannot report its MCP servers"),
-    ], ids=["direct-server", "unknown-harness-report"])
-    def test_stub_tools_refused_with_direct_server(
-        self, tmp_path, runtime_stub, token_stub, builder_stub, writer_stub, capsys,
-        monkeypatch, direct, message,
+    def test_a_direct_mcp_server_refuses_the_run_and_revokes_the_capability(
+        self, tmp_path, runtime_stub, token_stub, builder_stub, writer_stub, monkeypatch,
     ):
+        """The check is in `materialize_run_workspace`, for every run (not only `--stub-tools`)."""
+        from agento.framework.harness import DirectMcpServerRefused
+
         monkeypatch.setenv("AGENTO_TEST_MODE_ENABLED", "1")
         args = _make_args()
         args.stub_tools = ["external-communication"]
         revoked = []
         with patch("agento.framework.toolbox_capability.issue_capability", return_value="tok"), \
-                patch("agento.framework.harness.detect_direct_mcp_servers", return_value=direct), \
                 patch("agento.framework.toolbox_capability.revoke_capability",
                       side_effect=lambda _conn, token, **_k: revoked.append(token)), \
                 patch("agento.framework.db.get_connection", return_value=MagicMock()), \
-                _labels(), pytest.raises(SystemExit):
+                _labels(), pytest.raises(DirectMcpServerRefused, match="direct MCP server refused: other"):
             _run_command(
                 args, runtime_stub, token_stub, builder_stub, writer_stub,
                 home=tmp_path / "artifacts", working_dir=tmp_path / "artifacts",
+                materialize_error=DirectMcpServerRefused("direct MCP server refused: other"),
             )
-        assert message in capsys.readouterr().err
         assert revoked == ["tok"]
 
     def test_legacy_test_allowed_with_direct_server(
@@ -440,14 +437,12 @@ class TestAgentViewPrepareRunCommand:
         args = _make_args()
         args.test = "{}"
         with patch("agento.framework.toolbox_capability.issue_capability", return_value="tok"), \
-                patch("agento.framework.harness.detect_direct_mcp_servers", return_value=["other"]) as detect, \
                 _labels():
             payload = _run_command(
                 args, runtime_stub, token_stub, builder_stub, writer_stub,
                 home=tmp_path / "artifacts", working_dir=tmp_path / "artifacts",
             )
         assert payload["harness"] == "claude"
-        detect.assert_not_called()
 
     def test_unregistered_harness_returns_null_command(
         self, tmp_path, runtime_stub, token_stub, writer_stub,

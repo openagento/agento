@@ -165,3 +165,24 @@ describe("assertPanelModule jobLink", () => {
       .toThrow(/api must keep \{job\} as one whole path segment after \/api\/x1\//);
   });
 });
+
+describe("assertPanelModule toolsetAction", () => {
+  const base = { contractVersion: 1, id: "x", routes: [{ path: "/x", load: async () => ({ default: () => null }) }], availability: { probe: "/api/x/ping" } };
+  const action = { label: "Refresh", prefix: "conn_", api: "/api/x/by/{key}/sync" };
+  it("accepts an action under the module's own prefix", () => {
+    const m = { ...base, toolsetAction: action };
+    expect(assertPanelModule("x", m)).toBe(m);
+  });
+  it.each([
+    [{ label: "" }, /label/],
+    [{ prefix: "conn" }, /prefix/],
+    [{ api: "/api/other/{key}" }, /under \/api\/x\//],
+    [{ api: "/api/x/by/sync" }, /\{key\} once/],
+    [{ api: "/api/x/{key}/../{key}" }, /\{key\} once/],
+    [{ api: "/api/x/by/{key}?a=1" }, /under \/api\/x\//],
+    [{ api: "/api/x/by/k-{key}" }, /one whole path segment/],
+    [{ api: "/api/x/{key}/../../admin" }, /one whole path segment/],
+  ])("rejects %j", (patch, msg) => {
+    expect(() => assertPanelModule("x", { ...base, toolsetAction: { ...action, ...patch } })).toThrow(msg);
+  });
+});

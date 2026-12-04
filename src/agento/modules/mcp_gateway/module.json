@@ -1,0 +1,9 @@
+{
+  "name": "mcp_gateway",
+  "version": "1.0.0",
+  "description": "Connectors: remote MCP servers whose tools become normal Agento tools, called only through the toolbox",
+  "sequence": ["agent_view"],
+  "order": 70,
+  "dynamic_tools": true,
+  "tools": []
+}

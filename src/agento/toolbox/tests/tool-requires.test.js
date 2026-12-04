@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { withConnection } from './fake-pool.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tempModulesDir, writeModule } from './module-dir.js';
@@ -56,7 +57,7 @@ describe('registerTools: requires chain in the tool gate', () => {
     const queryMock = vi.fn().mockResolvedValue([rows]);
 
     const logs = [];
-    vi.doMock('../db.js', () => ({ getCronPool: () => ({ query: queryMock }) }));
+    vi.doMock('../db.js', () => ({ getCronPool: () => withConnection({ query: queryMock }) }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(),
       logToolboxRest: vi.fn((scope, level, msg) => logs.push(`${scope} ${level} ${msg}`)),

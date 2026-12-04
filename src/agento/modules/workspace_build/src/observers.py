@@ -102,7 +102,7 @@ class BuildFreshnessCheckObserver:
 
     Idempotent — ``execute_build`` skips when the checksum matches and the
     build_dir is intact. Rebuilds otherwise (harness switch, model change,
-    skill changes, instructions, mcp/servers, persistent-path contract drift
+    skill changes, instructions, persistent-path contract drift
     after an agento-core upgrade).
 
     Captures exceptions on the event so the consumer can re-raise them

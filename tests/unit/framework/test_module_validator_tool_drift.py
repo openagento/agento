@@ -198,6 +198,15 @@ class TestToolNamespace:
         results = validate_tool_namespace(decls)
         assert any("globally unique" in e for errs in results.values() for e in errs)
 
+    @pytest.mark.parametrize(("one", "two"), [("clash", "CLASH"), ("c-lash", "c_lash")])
+    def test_names_with_one_enablement_key_are_rejected(self, one, two):
+        """TBX-2: the ENV source folds case and `-`, so these two names share one switch."""
+        decls = [
+            ("a", [{"type": "mcp", "name": one, "description": "d", "toolset": "a"}]),
+            ("b", [{"type": "mcp", "name": two, "description": "d", "toolset": "b"}]),
+        ]
+        assert any("globally unique" in e for errs in validate_tool_namespace(decls).values() for e in errs)
+
     def test_distinct_names_are_clean(self):
         decls = [
             ("a", [{"type": "mcp", "name": "a_tool", "description": "d", "toolset": "a"}]),
@@ -275,8 +284,10 @@ class TestToolNamespace:
 class TestSameModuleDuplicates:
     """Locally detectable, so a scoped `module:validate <name>` must catch them."""
 
-    def test_duplicate_name_in_one_manifest_is_rejected(self, tmp_path):
-        d = _mk(tmp_path, tools=[_t("dup"), _t("dup")])
+    # TBX-2: `GW` and `gw` (or `g-w` and `g_w`) are one ENV switch, so one name.
+    @pytest.mark.parametrize("second", ["dup", "DUP", "d-up"])
+    def test_duplicate_name_in_one_manifest_is_rejected(self, tmp_path, second):
+        d = _mk(tmp_path, tools=[_t("d_up" if second == "d-up" else "dup"), _t(second)])
         assert any("declared twice in this module" in e for e in validate_module(d))
 
     def test_distinct_names_in_one_manifest_are_clean(self, tmp_path):

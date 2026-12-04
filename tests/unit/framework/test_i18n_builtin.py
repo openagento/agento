@@ -72,7 +72,7 @@ def params_that_differ(english: dict, polish: dict) -> dict[str, list[str]]:
 
 
 DESCRIPTOR_KEYS = [("conversation", "nav./conversations"), ("conversation", "joblink"),
-                   ("scheduler", "nav./schedules"), ("miniapps", "nav./apps"),
+                   ("scheduler", "nav./schedules"), ("mcp_gateway", "nav./connectors"), ("mcp_gateway", "toolsetaction"), ("miniapps", "nav./apps"),
                    ("versioned_artifacts", "nav./artifacts"), ("claude", "limit.Week"), ("codex", "limit.Week")]
 
 

@@ -1,0 +1,5 @@
+{
+  "jobs": [
+    {"name": "connector_sync", "schedule": "0 * * * *", "command": "connector:sync --cron"}
+  ]
+}

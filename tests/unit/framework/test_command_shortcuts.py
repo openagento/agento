@@ -192,6 +192,24 @@ class TestShortcutPatternCompliance:
         ]
         assert drift == [], f"Shortcut routed differently from its command: {drift}"
 
+    def test_every_prompting_command_is_listed(self):
+        """A command that reads a prompt or a secret needs the TTY (no Docker -T)."""
+        import inspect
+        import re
+
+        from agento.framework import cli
+
+        listed = cli._INTERACTIVE_COMMANDS | cli._MAYBE_INTERACTIVE_COMMANDS | cli._LOCAL_COMMANDS
+        prompt = re.compile(r"getpass|_secret\(|\binput\(|terminal\.(select|confirm|prompt)")
+        missing = [
+            cmd.name
+            for cmd in _all_real_commands()
+            if prompt.search(inspect.getsource(type(cmd)))
+            and cmd.name not in listed
+            and (not cmd.shortcut or cmd.shortcut not in listed)
+        ]
+        assert missing == [], f"Prompting commands missing from the TTY sets: {missing}"
+
 
 class TestIsValidShortcut:
     @pytest.mark.parametrize(

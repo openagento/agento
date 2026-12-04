@@ -20,7 +20,8 @@
     "harness_option": true,
     "label": "Pi settings.json passthrough (JSON)",
     "description": "Raw Pi settings, merged over the block Agento generates into $HOME/.pi/agent/settings.json (operator wins). Invalid JSON fails the workspace build. Never put a credential here: this value is stored unencrypted and is written into the agent container.",
-    "showInAgentView": true
+    "showInAgentView": true,
+    "native_config": "json"
   },
   "allow_model_substitution": {
     "type": "select",

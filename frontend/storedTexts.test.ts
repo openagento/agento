@@ -3,7 +3,7 @@
 // setter is made once and stays in the language of that moment: keep the error or the key with
 // its parameters, and translate at render. A function that makes a text and is given to another
 // call counts too, unless that call runs it in the same render (an array method, a React hook).
-// A notification is the one exemption: it is the record of one event, written in the language
+// A notification (`notifications.show` or `notify`) is the one exemption: it is the record of one event, written in the language
 // shown at that event. The scan does not follow a text, or a function that makes one, through
 // a variable.
 import { join, relative } from "node:path";
@@ -34,7 +34,7 @@ function whereItIsKept(checker: ts.TypeChecker, source: ts.SourceFile, text: ts.
   for (let node: ts.Node = text; node.parent; node = node.parent) {
     const parent = node.parent;
     if (ts.isCallExpression(parent) && parent.arguments.includes(node as ts.Expression)) {
-      if (parent.expression.getText(source) === "notifications.show") return undefined;
+      if (["notifications.show", "notify"].includes(parent.expression.getText(source))) return undefined;
       if (checker.typeToString(checker.getTypeAtLocation(parent.expression)).startsWith("Dispatch<SetStateAction<")) return "a state setter";
       if (isFunction(node) && LATER.has(calledAs(parent) ?? "")) return `.${calledAs(parent)}()`;
       if (isFunction(node) && !SAME_RENDER.test(parent.expression.getText(source))) return `a function given to ${parent.expression.getText(source)}()`;

@@ -255,11 +255,11 @@ def test_a_pending_reply_whose_view_is_gone_is_still_published_by_the_sweep(conn
 
 
 def test_tool_risk_is_stored_and_shown_to_an_admin_only(conn, world):
-    """Migration 011: the mint writes the assessment, one UPDATE adds the direct servers, and
+    """Migration 011: the mint writes the assessment, the UPDATE seam rewrites it (an old row keeps `uncovered`), and
     only an admin reads it - never a `conversation.run_details` grant, never the timeline."""
     from agento.framework.access import accounts
     from agento.framework.execution_hooks import RunProfile
-    from agento.framework.tool_risk import assess, with_direct
+    from agento.framework.tool_risk import assess
 
     cid = service.create_conversation(conn, user_id=world["owner"].id,
                                       agent_view_id=world["view"], title="t")
@@ -274,7 +274,7 @@ def test_tool_risk_is_stored_and_shown_to_an_admin_only(conn, world):
     assert pending["tool_risk"] == minted
 
     provider.record_tool_risk(conn=conn, execution_id=execution_id,
-                              tool_risk=with_direct(minted, ["remote"]))
+                              tool_risk={**minted, "uncovered": ["remote"]})
     conn.commit()
     req = _Req(conn, world["admin"], params={"id": str(cid)})
     recorded = routes.show(req).body["runs"][0]["tool_risk"]

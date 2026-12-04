@@ -8,7 +8,12 @@ vi.mock('../../modules/core/toolbox/email-transport.js', () => ({
   createTransporter: () => ({ sendMail: vi.fn() }),
 }));
 
-import { MODULES, REGISTRARS, recordRegistrations } from './shipped-registrars.js';
+import { MODULES, REGISTRARS, recordRegistrations, stubContext } from './shipped-registrars.js';
+import { register as registerGateway } from '../../modules/mcp_gateway/toolbox/gateway.js';
+
+// A registrar of DYNAMIC tools: it registers one tool per `module_tool` row of its module, so it has no
+// name in module.json to compare and registers nothing without rows. Asserted below, with its own tests.
+const DYNAMIC_REGISTRARS = new Set(['mcp_gateway/gateway.js']);
 
 // Route-only files: they mount Express routes and register ZERO tools. Asserted below rather
 // than trusted, and kept out of REGISTRARS because express does not resolve under vitest (which
@@ -18,6 +23,7 @@ const ROUTE_ONLY_FILES = new Set([
   'bitbucket/api.js',
   'github/api.js',
   'jira/api.js',
+  'mcp_gateway/admin-api.js',
   'miniapps/admin-api.js',
   'outlook/api.js',
   'versioned_artifacts/admin-api.js',
@@ -35,6 +41,12 @@ const SUPPORT_FILES = new Set([
   'github/github-auth.js',
   'jira/api-handlers.js',
   'jira/jira-proxy.js',
+  'mcp_gateway/discovery.js',
+  'mcp_gateway/egress.js',
+  'mcp_gateway/errors.js',
+  'mcp_gateway/names.js',
+  'mcp_gateway/sync.js',
+  'mcp_gateway/upstream.js',
   'miniapps/manifest.js',
   'outlook/api-handlers.js',
   'outlook/credentials.js',
@@ -108,11 +120,18 @@ describe('every registered tool is declared in module.json', () => {
     for (const [mod, files] of Object.entries(toolboxFilesOnDisk())) {
       for (const file of files) {
         const full = `${mod}/${file}`;
-        if (REGISTRARS[mod]?.[file] || ROUTE_ONLY_FILES.has(full) || SUPPORT_FILES.has(full)) continue;
+        if (REGISTRARS[mod]?.[file] || DYNAMIC_REGISTRARS.has(full) || ROUTE_ONLY_FILES.has(full) || SUPPORT_FILES.has(full)) continue;
         unaccounted.push(full);
       }
     }
     expect(unaccounted).toEqual([]);
+  });
+
+  it('a dynamic registrar registers nothing without module_tool rows', async () => {
+    const recorded = [];
+    await registerGateway({ tool: (name) => recorded.push(name) }, { ...stubContext(), dynamicTools: [] });
+    await registerGateway({ tool: (name) => recorded.push(name) }, stubContext());
+    expect(recorded).toEqual([]);
   });
 
   it.each([...SUPPORT_FILES])('%s is support code and exports no register', (full) => {

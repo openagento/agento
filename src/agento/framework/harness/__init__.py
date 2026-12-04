@@ -127,6 +127,10 @@ def is_toolbox_endpoint(url: str, target: tuple[str, str, int]) -> bool:
     return origin == target and parts.path.rstrip("/") in _MCP_PATHS
 
 
+class DirectMcpServerRefused(RuntimeError):
+    """The run's config holds an MCP server that is not the toolbox, or the harness cannot prove it holds none."""
+
+
 def detect_direct_mcp_servers(adapter: object, artifacts_dir: Path, toolbox_url: str) -> list[str] | None:
     """The run's MCP servers that bypass the toolbox, or ``None`` when that is unknown."""
     try:
@@ -138,6 +142,18 @@ def detect_direct_mcp_servers(adapter: object, artifacts_dir: Path, toolbox_url:
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
         return None
     return names
+
+
+def refuse_direct_mcp_servers(adapter: object, harness: str, artifacts_dir: Path, toolbox_url: str) -> None:
+    """Refuse a run whose written config is not toolbox-only (SEC-9). An unknown result refuses too:
+    the adapter contract is "prove that the effective launch config is toolbox-only". The message
+    holds server names only, never a URL or a value."""
+    direct = detect_direct_mcp_servers(adapter, artifacts_dir, toolbox_url)
+    if direct is None:
+        raise DirectMcpServerRefused(f"direct MCP check missing: {harness}")
+    if direct:
+        raise DirectMcpServerRefused(f"direct MCP server refused: {', '.join(sorted(direct))}")
+
 
 __all__ = [
     "AGENT_CONFIG_PREFIX",
@@ -152,6 +168,7 @@ __all__ = [
     "CredentialLimits",
     "CredentialRegistrationMode",
     "CredentialScope",
+    "DirectMcpServerRefused",
     "DuplicateCredentialScopeError",
     "DuplicateHarnessError",
     "HarnessCapabilities",
@@ -206,6 +223,7 @@ __all__ = [
     "parse_harness_declarations",
     "persistent_home_paths_for",
     "provider_option_names",
+    "refuse_direct_mcp_servers",
     "register_harness",
     "resolve_credential_scope",
     "resolve_options",

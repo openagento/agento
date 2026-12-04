@@ -1,6 +1,7 @@
 """Module validation — checks module structure and manifest integrity."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -470,7 +471,10 @@ def validate_tool_namespace(
     ``module:validate <name>`` catches them); this pass reports CROSS-module
     collisions only, so a duplicate is never reported twice.
     """
+    from .declared_tools import key_identity
+
     results: dict[str, list[str]] = {}
+    # By key identity: `GW` and `gw` resolve one ENV switch, so they are one name (TBX-2).
     name_owner: dict[str, str] = {}
 
     for module_name, tools in declarations:
@@ -482,7 +486,7 @@ def validate_tool_namespace(
             tool_name = tool.get("name")
             if not isinstance(tool_name, str) or not tool_name:
                 continue
-            other = name_owner.get(tool_name)
+            other = name_owner.get(key_identity(tool_name))
             if other is not None and other != module_name:
                 results.setdefault(module_name, []).append(
                     f"module.json: tool name '{tool_name}' is also declared by module "
@@ -490,7 +494,7 @@ def validate_tool_namespace(
                     "by name alone)"
                 )
             else:
-                name_owner[tool_name] = module_name
+                name_owner[key_identity(tool_name)] = module_name
 
     return results
 
@@ -637,6 +641,98 @@ def _class_path_errors(module_dir: Path, label: str, class_path) -> list[str]:
     return []
 
 
+def _plain(expr) -> bool:
+    """An expression that runs no code: absent, a literal, or a bare name."""
+    return expr is None or isinstance(expr, ast.Constant | ast.Name)
+
+
+def _plain_def(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """A def with no decorator whose defaults and annotations run no code (they run when the class body runs)."""
+    args = node.args
+    every = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+    return not node.decorator_list and all(_plain(d) for d in [*args.defaults, *args.kw_defaults]) \
+        and all(_plain(a.annotation) for a in every if a is not None) and _plain(node.returns)
+
+
+def _methods_of(cls: ast.ClassDef) -> tuple[set[str], bool]:
+    """Member names of ``cls`` and whether this static view is complete (no import, no execution).
+
+    Complete only for a class with NO explicit base, no keyword, no dunder method of its own (`__init__`, `__getattr__`,
+    `__new__`, ... can bind members) and a body that passes a whitelist. Everything else defers to the runtime.
+    """
+    names: set[str] = set()
+    complete = not cls.keywords and not cls.bases  # not even `object`: a module can rebind that name
+    for n in cls.body:
+        # A WHITELIST, the simplest one: a docstring, `pass`, a plain def, or `name = literal-or-name`.
+        # Everything else (a call, a decorator, a lambda, a nested class, an attribute read, import, if/try/with/for,
+        # del, ...) can run code or bind members in a way only the runtime sees, so it defers.
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and _plain_def(n):
+            names.add(n.name)
+            if n.name.startswith("__") and n.name.endswith("__"):
+                complete = False
+        elif isinstance(n, ast.Assign | ast.AnnAssign) and _plain(n.value) and n.value is not None \
+                and all(isinstance(t, ast.Name) for t in (n.targets if isinstance(n, ast.Assign) else [n.target])) \
+                and (isinstance(n, ast.Assign) or _plain(n.annotation)):
+            names |= {t.id for t in (n.targets if isinstance(n, ast.Assign) else [n.target])}  # `require = apply`
+        elif isinstance(n, ast.Pass) or (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)):  # `pass`, a docstring
+            continue
+        else:
+            complete = False
+    return names, complete
+
+
+def _binds(body: list[ast.stmt], name: str) -> bool:
+    """Whether the top level of a module binds ``name`` in any way (class, def, assignment, import, nested in if/try)."""
+    for node in body:
+        if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and node.name == name:
+            return True
+        if isinstance(node, ast.Import | ast.ImportFrom) and any((a.asname or a.name.split(".")[0]) == name for a in node.names):
+            return True
+        if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.For | ast.With | ast.AsyncWith) and any(
+                isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store) for n in ast.walk(node)):
+            return True
+        if isinstance(node, ast.If | ast.Try | ast.For | ast.While | ast.With):
+            parts = [node.body, getattr(node, "orelse", []), getattr(node, "finalbody", [])]
+            parts += [h.body for h in getattr(node, "handlers", [])]
+            if any(_binds(part, name) for part in parts):
+                return True
+    return False
+
+
+def _data_patch_errors(module_dir: Path, declared) -> list[str]:
+    """A data patch class has the DataPatch methods (`apply`, `require`): setup:upgrade calls both.
+
+    Static only (SEC-5): this runs on the operator host over `app/code`, so it never imports module code.
+    A base class from another file cannot be proven here: the trusted backend checks it at `setup:upgrade`.
+    """
+    from .module_loader import patch_declarations
+
+    patches, errors = patch_declarations(declared)
+    errors = [f"data patches: {e}" for e in errors]
+    for patch in patches:
+        label = f"data_patch.json: {patch['name']}"
+        found = _class_path_errors(module_dir, label, patch["class"])
+        errors.extend(found)
+        if found:
+            continue
+        module_path, class_name = patch["class"].rsplit(".", 1)
+        try:
+            tree = ast.parse((module_dir / (module_path.replace(".", "/") + ".py")).read_bytes())  # bytes: a coding line counts
+        except (SyntaxError, ValueError, OSError) as exc:
+            errors.append(f"{label} file cannot be parsed: {type(exc).__name__}: {exc}")
+            continue
+        cls = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == class_name
+                    and not n.decorator_list), None)
+        if cls is None:
+            if not _binds(tree.body, class_name):
+                errors.append(f"{label} class '{class_name}' is not defined in its file")
+            continue  # an alias, an import or a decorated class: the trusted runtime checks it
+        defined, complete = _methods_of(cls)
+        if complete:
+            errors.extend(f"{label} class has no {m}() method" for m in ("apply", "require") if m not in defined)
+    return errors
+
+
 def validate_module(module_dir: Path) -> list[str]:
     """Validate a module directory structure and manifests.
 
@@ -721,6 +817,9 @@ def _validate_module(module_dir: Path, dirs: dict[str, Path] | None = None) -> t
 
     # Validate tools
     tools = manifest.get("tools", [])
+    if "dynamic_tools" in manifest and not isinstance(manifest["dynamic_tools"], bool):
+        errors.append("module.json: 'dynamic_tools' must be true or false")
+
     if not isinstance(tools, list):
         errors.append("module.json: 'tools' must be an array")
     else:
@@ -736,6 +835,8 @@ def _validate_module(module_dir: Path, dirs: dict[str, Path] | None = None) -> t
                     errors.append(f"module.json: tools[{i}] missing '{tf}'")
 
             tool_name = str(tool.get("name", ""))
+            if "__" in tool_name:
+                errors.append(f"module.json: tools[{i}] name '{tool_name}' must not contain '__'")
             # `dict.get(<list>)` raises TypeError (unhashable), which aborts validation
             # instead of reporting the malformed manifest. Report, then look up safely.
             tool_type = tool.get("type")
@@ -793,18 +894,21 @@ def _validate_module(module_dir: Path, dirs: dict[str, Path] | None = None) -> t
 
         # Same-module duplicates are locally detectable, so a scoped `module:validate <name>`
         # must catch them; validate_tool_namespace reports CROSS-module collisions only.
+        # TBX-2: by the enablement identity, so `GW` and `gw` are one name.
+        from .declared_tools import key_identity
+
         seen_names: set[str] = set()
         for i, tool in enumerate(tools):
             if not isinstance(tool, dict):
                 continue
             tool_name = tool.get("name")
             if isinstance(tool_name, str) and tool_name:
-                if tool_name in seen_names:
+                if key_identity(tool_name) in seen_names:
                     errors.append(
                         f"module.json: tools[{i}] name '{tool_name}' is declared twice in this "
                         "module — enablement is keyed by name, so the duplicate is the same switch"
                     )
-                seen_names.add(tool_name)
+                seen_names.add(key_identity(tool_name))
 
         # A cycle would make the toolbox gate deny every tool on it (enabledCheck fails closed),
         # while a naive display walk would report them unblocked. Reject it at the source instead
@@ -856,7 +960,8 @@ def _validate_module(module_dir: Path, dirs: dict[str, Path] | None = None) -> t
         if isinstance(di, dict):
             if "agent_harnesses" in di:
                 errors.extend(_validate_agent_harnesses(module_dir, di["agent_harnesses"]))
-            for section in ("channels", "workflows", "commands", "upgrade_checks", "schedule_sources"):
+            for section in ("channels", "workflows", "commands", "upgrade_checks", "schedule_sources",
+                            "dynamic_tool_gates"):
                 if section not in di:
                     continue
                 entries = di[section]
@@ -916,6 +1021,20 @@ def _validate_module(module_dir: Path, dirs: dict[str, Path] | None = None) -> t
                     errors.extend(
                         _class_path_errors(module_dir, "events.json: observer", observer["class"])
                     )
+
+    patch_path = module_dir / "data_patch.json"
+    declared = None
+    if patch_path.is_file():
+        try:
+            declared = json.loads(patch_path.read_text())
+        except json.JSONDecodeError as e:
+            errors.append(f"data_patch.json: invalid JSON — {e}")
+    # The loader's rule: the file when it holds something, else the inline `data_patches` of module.json.
+    from .module_loader import select_patch_declaration
+
+    declared = select_patch_declaration(declared, manifest.get("data_patches"))
+    if declared:
+        errors.extend(_data_patch_errors(module_dir, declared))
 
     # config.json
     config_path = module_dir / "config.json"
@@ -981,6 +1100,18 @@ def _validate_module(module_dir: Path, dirs: dict[str, Path] | None = None) -> t
                     errors.append(
                         f"system.json: field '{field_name}' has invalid type {field_type!r}"
                     )
+                native = field_def.get("native_config")
+                if native is not None:
+                    from .config_validation import NATIVE_CONFIG_FORMATS, mcp_servers_in
+                    if not isinstance(native, str) or native not in NATIVE_CONFIG_FORMATS:
+                        errors.append(
+                            f"system.json: field '{field_name}' native_config must be json or toml"
+                        )
+                    elif mcp_servers_in(native, field_def.get("default", "")):
+                        errors.append(
+                            f"system.json: field '{field_name}' default defines MCP servers; "
+                            f"a remote server is a connector"
+                        )
                 # `maxLength` is a NEW schema constraint the shared value validator
                 # reads, so a typo must fail the manifest gate at setup:upgrade rather
                 # than becoming a run-time TypeError inside that validator.

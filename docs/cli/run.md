@@ -98,10 +98,8 @@ agento run --stub-tools external-communication eval_01 --stub-tools private-data
 - Alone it makes the run a test run, as `--test '{}'`. With `--test` it adds to its `stub`.
 - An unknown label is an error. A tool with the label that `--test` lists in `real` is an error
   that names the tool: say what you want, nothing runs.
-- It is refused, and nothing runs, when the run's harness config has an MCP server other than
-  the Agento toolbox (`direct MCP server '<name>' cannot be stubbed`): its calls do not go
-  through the toolbox, so nothing could stub them. It is also refused when the harness cannot
-  report its MCP servers. `--test` alone still works there; it stubs the toolbox tools only.
+- A run whose harness config has an MCP server other than the Agento toolbox does not start at all
+  (`direct MCP server refused: <names>`), with or without this flag.
 
 ### Upgrade and rollback
 

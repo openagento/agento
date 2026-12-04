@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
 import { getCronPool } from './db.js';
 import { decrypt, hasEncryptionKey } from './crypto.js';
+import { jsonSchemaToZod, jsonSchemaToZodShape } from './json-schema-zod.js';
 import { registerAdapterTools } from './adapters/index.js';
 import { wrapHandler } from './adapters/large-result.js';
 import { FileManager, ConverterRegistry } from './file-manager.js';
@@ -20,6 +22,11 @@ import { enqueueJob } from './job-enqueue.js';
 // test that partially mocks log.js would fail on the read before any of its own code runs.
 const TOOLBOX_HELPERS = {
   matchesWhitelist, sanitizeHealthError, enqueueJob, errorCategory: err => errorCategory(err),
+  // The shared schema converter, and the decryptor of an encrypted DB value (a module that stores a
+  // secret column reads it here; the key never leaves the toolbox).
+  jsonSchemaToZod, jsonSchemaToZodShape, decrypt: (text) => decrypt(text),
+  // A module that gates on a security setting reads it again on each call, never from the registry build (SEC-9).
+  loadModuleConfigs: (...args) => loadModuleConfigs(...args),
 };
 
 const CORE_MODULES_DIR = process.env.CORE_MODULES_DIR || '/app/modules/core';
@@ -96,21 +103,41 @@ export function readConfigDefaults(modulePath) {
  * Load all core_config_data overrides from DB into a map.
  * Returns { 'path': { value, encrypted } }
  */
-async function loadDbOverridesOrThrow() {
+const poolQuery = (sql, params) => getCronPool().query(sql, params);
+
+async function loadDbOverridesOrThrow(query = poolQuery) {
   const overrides = {};
-  const pool = getCronPool();
-  const [rows] = await pool.query(
+  const [rows] = await query(
     "SELECT path, value, encrypted FROM core_config_data WHERE scope = 'default' AND scope_id = 0"
   );
+  return layerRows(overrides, rows, { scoped: false });
+}
+
+/**
+ * Put DB rows over `overrides`. A row of a narrower scope keeps the default-scope entry it hides
+ * as `defaultEntry`: a global-only key (a connector master switch, TBX-2) is read from it.
+ */
+function layerRows(overrides, rows, { scoped }) {
   for (const row of rows) {
-    overrides[row.path] = { value: row.value, encrypted: !!row.encrypted };
+    const entry = { value: row.value, encrypted: !!row.encrypted };
+    if (scoped) {
+      const hidden = overrides[row.path];
+      entry.defaultEntry = hidden && 'defaultEntry' in hidden ? hidden.defaultEntry : hidden;
+    }
+    overrides[row.path] = entry;
   }
   return overrides;
 }
 
-export async function loadDbOverrides() {
+/** `dbOverrides` for one global-only key: the default-scope entry only, never a scoped one. */
+function defaultScopeOnly(dbOverrides, key) {
+  const entry = dbOverrides[key];
+  return entry && 'defaultEntry' in entry ? { [key]: entry.defaultEntry } : dbOverrides;
+}
+
+export async function loadDbOverrides(query = poolQuery) {
   try {
-    return await loadDbOverridesOrThrow();
+    return await loadDbOverridesOrThrow(query);
   } catch (err) {
     console.warn(`[config-loader] Failed to load core_config_data: ${errorCategory(err)}`);
     return {};
@@ -135,14 +162,12 @@ export async function loadDbOverrides() {
 export async function loadStrictScopedOverrides(agentViewId) {
   const pool = getCronPool();
   const overrides = {};
-  const layer = async (sql, params) => {
+  const layer = async (sql, params, scoped = true) => {
     const [rows] = await pool.query(sql, params);
-    for (const row of rows) {
-      overrides[row.path] = { value: row.value, encrypted: !!row.encrypted };
-    }
+    layerRows(overrides, rows, { scoped });
   };
 
-  await layer("SELECT path, value, encrypted FROM core_config_data WHERE scope = 'default' AND scope_id = 0");
+  await layer("SELECT path, value, encrypted FROM core_config_data WHERE scope = 'default' AND scope_id = 0", undefined, false);
   if (!agentViewId) return overrides;
 
   const [avRows] = await pool.query(
@@ -169,13 +194,13 @@ export async function loadStrictScopedOverrides(agentViewId) {
  * Load DB overrides with scoped fallback: global → workspace → agent_view.
  * Returns { overrides, agentViewMeta }.
  */
-export async function loadScopedDbOverrides(agentViewId) {
-  const overrides = await loadDbOverrides();
+export async function loadScopedDbOverrides(agentViewId, query = poolQuery) {
+  const overrides = await loadDbOverrides(query);
 
   if (!agentViewId) return { overrides, agentViewMeta: null };
 
   try {
-    const result = await layerScopedOverrides(agentViewId, overrides);
+    const result = await layerScopedOverrides(agentViewId, overrides, query);
     if (!result.agentViewMeta) {
       console.warn(`[config-loader] agent_view_id=${agentViewId} not found, using global config`);
     }
@@ -186,15 +211,12 @@ export async function loadScopedDbOverrides(agentViewId) {
   }
 }
 
-async function layerWorkspaceOverrides(workspaceId, overrides) {
-  const [wsRows] = await getCronPool().query(
+async function layerWorkspaceOverrides(workspaceId, overrides, query = poolQuery) {
+  const [wsRows] = await query(
     "SELECT path, value, encrypted FROM core_config_data WHERE scope = 'workspace' AND scope_id = ?",
     [workspaceId]
   );
-  for (const row of wsRows) {
-    overrides[row.path] = { value: row.value, encrypted: !!row.encrypted };
-  }
-  return overrides;
+  return layerRows(overrides, wsRows, { scoped: true });
 }
 
 /**
@@ -202,10 +224,10 @@ async function layerWorkspaceOverrides(workspaceId, overrides) {
  * at invoke). Same failure contract as loadScopedDbOverridesStrict: a query failure throws
  * ScopeUnavailableError and never answers with a narrower or wider layer.
  */
-export async function loadWorkspaceOverridesStrict(workspaceId) {
+export async function loadWorkspaceOverridesStrict(workspaceId, query = poolQuery) {
   try {
-    const overrides = await loadDbOverridesOrThrow();
-    return workspaceId ? await layerWorkspaceOverrides(workspaceId, overrides) : overrides;
+    const overrides = await loadDbOverridesOrThrow(query);
+    return workspaceId ? await layerWorkspaceOverrides(workspaceId, overrides, query) : overrides;
   } catch (err) {
     throw new ScopeUnavailableError(`scope lookup failed: ${errorCategory(err)}`);
   }
@@ -215,11 +237,10 @@ export async function loadWorkspaceOverridesStrict(workspaceId) {
  * Layer workspace + agent_view overrides on top of `overrides`. Throws on a DB failure and
  * reports a missing view as `agentViewMeta: null` — the callers decide what that means.
  */
-async function layerScopedOverrides(agentViewId, overrides) {
+async function layerScopedOverrides(agentViewId, overrides, query = poolQuery) {
   let agentViewMeta = null;
-  const pool = getCronPool();
 
-  const [avRows] = await pool.query(
+  const [avRows] = await query(
     `SELECT av.id, av.workspace_id, av.label, av.code AS agent_view_code, w.code AS workspace_code
      FROM agent_view av
      JOIN workspace w ON w.id = av.workspace_id
@@ -239,17 +260,14 @@ async function layerScopedOverrides(agentViewId, overrides) {
     agentViewCode: av.agent_view_code,
   };
 
-  await layerWorkspaceOverrides(av.workspace_id, overrides);
+  await layerWorkspaceOverrides(av.workspace_id, overrides, query);
 
   // Layer agent_view overrides (highest priority)
-  const [avConfigRows] = await pool.query(
+  const [avConfigRows] = await query(
     "SELECT path, value, encrypted FROM core_config_data WHERE scope = 'agent_view' AND scope_id = ?",
     [agentViewId]
   );
-  for (const row of avConfigRows) {
-    overrides[row.path] = { value: row.value, encrypted: !!row.encrypted };
-  }
-
+  layerRows(overrides, avConfigRows, { scoped: true });
   return { overrides, agentViewMeta };
 }
 
@@ -281,14 +299,14 @@ export class ScopeUnavailableError extends Error {
  * silent scope WIDENING, which is exactly what a capability exists to prevent. This one
  * throws; the caller answers 403/503 and no session is created.
  */
-export async function loadScopedDbOverridesStrict(agentViewId) {
+export async function loadScopedDbOverridesStrict(agentViewId, query = poolQuery) {
   if (!Number.isInteger(agentViewId) || agentViewId <= 0) {
     throw new ScopeResolutionError('capability carries no usable agent_view');
   }
   let result;
   try {
-    const overrides = await loadDbOverridesOrThrow();
-    result = await layerScopedOverrides(agentViewId, overrides);
+    const overrides = await loadDbOverridesOrThrow(query);
+    result = await layerScopedOverrides(agentViewId, overrides, query);
   } catch (err) {
     // Category, never the driver's message: a mysql2 failure names the host and user it
     // dialled, and this message is both logged and handed to the 503 responder.
@@ -395,10 +413,24 @@ export async function listActiveAgentViewIds() {
  * here so the NEXT raw-path caller inherits the restriction instead of silently
  * bypassing it. Both entrypoints must enforce it, or one of them is a way around it.
  */
+/** The ENV variable of a config path, as `path_to_env_key` in config_resolver.py. */
+export function configEnvKey(configPath) {
+  return `CONFIG__${configPath.replace(/\//g, '__')}`.toUpperCase().replace(/-/g, '_');
+}
+
+/**
+ * The identity of `tools/<name>/is_enabled`, as `key_identity` in declared_tools.py: two names with one
+ * identity share one switch (`GW` and `gw`, `g-w` and `g_w`), so a name check of a switch compares
+ * identities, never spellings (TBX-2).
+ */
+export function keyIdentity(toolName) {
+  return configEnvKey(`tools/${toolName}/is_enabled`);
+}
+
 export function resolveConfigValue(configPath, dbOverrides = {}, configDefaults = {}, fieldSchema = {}) {
   // 1. ENV var (highest priority), unless the field opted out of the ENV source
   if (fieldSchema?.allowEnv !== false) {
-    const envKey = `CONFIG__${configPath.replace(/\//g, '__')}`.toUpperCase().replace(/-/g, '_');
+    const envKey = configEnvKey(configPath);
     if (process.env[envKey] !== undefined) return process.env[envKey];
   }
 
@@ -807,34 +839,287 @@ export async function registerModuleRestApis(context) {
  * The one is_enabled/requires rule, shared by registration and by the per-call dispatcher:
  * a tool is available only if it AND every tool up its `requires` chain is declared and
  * resolves '1'. Returns 'enabled', 'disabled' or 'undeclared' (a name in the chain nobody
- * declares); a cycle is 'disabled'.
+ * declares); a cycle is 'disabled'. A `globalOnly` name (a connector master switch) is read at
+ * the default scope only, so a view or workspace value cannot turn it on (TBX-2, S24).
  */
-export function toolChainState(toolName, { declared, requiresByTool, dbOverrides, configDefaults }) {
+export function toolChainState(toolName, {
+  declared, requiresByTool, dbOverrides, configDefaults, reserved = new Set(), globalOnly = new Set(),
+}) {
   const seen = new Set();
   let current = toolName;
   while (current) {
     if (seen.has(current)) return 'disabled';   // cycle: fail closed
     seen.add(current);
     if (!declared.has(current)) return 'undeclared';
-    if (!isToolEnabled(current, dbOverrides, configDefaults)) return 'disabled';
+    if (reserved.has(current)) return 'disabled';
+    const overrides = globalOnly.has(current)
+      ? defaultScopeOnly(dbOverrides, `tools/${current}/is_enabled`) : dbOverrides;
+    if (!isToolEnabled(current, overrides, configDefaults)) return 'disabled';
     current = requiresByTool.get(current) || null;
   }
   return 'enabled';
 }
 
-export async function registerTools(server, context, agentViewId = null, preloadedOverrides = null) {
-  const modules = scanModules();
+/**
+ * The framework's budget (SCL-1), equal to MAX_DECLARED_TOOLS in declared_tools.py: the native tools
+ * plus the present rows of one read. It is the test policy's MAX_STUBBED (capability.js): a discovered
+ * tool defaults to `stub-in-test`, so a registry this read accepts can always get a test policy.
+ */
+export const MAX_DECLARED_TOOLS = 1000;
 
-  // Use pre-loaded overrides if available, otherwise resolve from DB
-  let dbOverrides;
-  let agentViewMeta = null;
-  if (preloadedOverrides) {
-    dbOverrides = preloadedOverrides;
-  } else if (agentViewId) {
-    ({ overrides: dbOverrides, agentViewMeta } = await loadScopedDbOverrides(agentViewId));
-  } else {
-    dbOverrides = await loadDbOverrides();
+/**
+ * A stored `module_tool` row. mysql2 already decodes a JSON column, so a JSON string value stays a
+ * string and fails here, as `JSON_TYPE` refuses it in declared_tools.py (one rule in both languages).
+ * `reviewed`: the catalog approved this exact hash. As in declared_tools.py, the hash is 40 hex chars
+ * (an empty hash is no approval, SEC-9). The master link of a callable row is checked in parseDynamicRows.
+ */
+const DynamicToolRow = z.object({
+  id: z.number().int(),
+  module: z.string(),
+  tool_name: z.string(),
+  toolset: z.string(),
+  description: z.string(),
+  input_schema: z.record(z.unknown()),
+  requires: z.string().nullable(),
+  default_labels: z.array(z.string()),
+  contract_hash: z.string().regex(/^[0-9a-f]{40}$/),
+  reviewed: z.unknown().transform((v) => Number(v) === 1),
+});
+
+/**
+ * The present `module_tool` rows of the modules that opted in with `"dynamic_tools": true`, read
+ * fresh per call, each with its catalog review state. A read that fails or passes the budget
+ * throws, so no registry is built (SEC-9).
+ */
+async function loadDynamicToolRows(query, moduleNames, nativeCount) {
+  if (!moduleNames.length) return [];
+  const budget = Math.max(MAX_DECLARED_TOOLS - nativeCount, 0);
+  const [rows] = await queryModuleTool(query,
+    'SELECT mt.id, mt.module, mt.tool_name, mt.toolset, mt.description, mt.input_schema, mt.requires, ' +
+    'mt.default_labels, mt.contract_hash, ' +
+    // SEC-9, as APPROVED_SQL in declared_tools.py: byte for byte, never by the column collation,
+    // under which a case or accent variant of a hex hash is equal.
+    '(CAST(c.contract_hash AS BINARY) = CAST(mt.contract_hash AS BINARY) ' +
+    'AND CAST(c.reviewed_hash AS BINARY) = CAST(mt.contract_hash AS BINARY)) AS reviewed ' +
+    'FROM module_tool mt LEFT JOIN tool_catalog c ' +
+    "ON c.source = CONCAT('module:', mt.module) AND c.tool_name = mt.tool_name " +
+    'WHERE mt.present = 1 AND mt.module IN (?) ORDER BY mt.id LIMIT ?',
+    [moduleNames, budget + 1],
+  );
+  if (rows.length > budget) throw new Error(`more than ${MAX_DECLARED_TOOLS} declared tools with the module_tool rows`);
+  return rows;
+}
+
+// Rows a reservation read may return: one per stored spelling of a wanted key.
+const RESERVED_LIMIT = 1000;
+
+/**
+ * The manifest tool names whose key (`keyIdentity`) a `module_tool` row of ANY module holds, present or
+ * not. A connector owns its master name until its rows are deleted, also while its module is disabled,
+ * so a native tool with that key never inherits the connector's key (TBX-2). The column is `ascii_bin`,
+ * so a stored `GW` never equals `gw`: the indexed `tool_key` column holds the stored name folded. The
+ * column pads, so `gw ` matches `gw`: the query returns every matching raw row (no `DISTINCT`) and the
+ * identities are compared here, byte by byte, as `reserved_names` in declared_tools.py. A failed read throws (SEC-9).
+ */
+async function loadReservedNames(query, manifestToolNames) {
+  if (!manifestToolNames.size) return new Set();
+  const wanted = new Set([...manifestToolNames].map((n) => keyIdentity(n)
+    .slice('CONFIG__TOOLS__'.length, -'__IS_ENABLED'.length).toLowerCase()));
+  const [rows] = await queryModuleTool(query,
+    'SELECT tool_name FROM module_tool WHERE tool_key IN (?) LIMIT ?', [[...wanted], RESERVED_LIMIT + 1]);
+  // A cut read could omit a reservation: fail closed (SEC-9, SCL-1).
+  if (rows.length > RESERVED_LIMIT) throw new Error(`more than ${RESERVED_LIMIT} module_tool names share a wanted key`);
+  const held = new Set(rows.map((r) => keyIdentity(r.tool_name)));
+  return new Set([...manifestToolNames].filter((n) => held.has(keyIdentity(n))));
+}
+
+/**
+ * A `module_tool` read. Before migration 062 runs (an upgrade: the toolbox starts before cron runs
+ * `setup:upgrade`) the table is missing, and a database with no 062 row in `schema_migration` holds no
+ * row and no reservation, so the answer is "no rows". A missing table after 062 ran is schema loss (a
+ * restore without it): its reservations are unknown, so the read throws (SEC-9). So does every other
+ * error, and a failed `schema_migration` read.
+ */
+async function queryModuleTool(query, sql, params) {
+  try {
+    return await query(sql, params);
+  } catch (err) {
+    if (err?.code !== 'ER_NO_SUCH_TABLE') throw err;
+    const [applied] = await query(
+      "SELECT version FROM schema_migration WHERE version = '064_module_tool' AND module = 'framework'",
+    );
+    if (applied.length) throw err;
+    return [[]];
   }
+}
+
+/**
+ * The names of a `module_tool` row, as `_CONNECTOR`/`_TOOL_PART` in declared_tools.py. A master switch
+ * is a connector identifier (plan §2). A callable row is `<requires>__<tool part>`: the tool part is a
+ * normalized remote name (plan §3), so it never starts with `_`, and `requires` alone names the
+ * connector (`gw___search` is a tool of `gw_`, never of `gw`). A full name has <= 50 chars.
+ */
+const CONNECTOR = /^(?!.*__)[a-z][a-z0-9_]{1,15}$/;
+const TOOL_PART = /^[a-z0-9][a-z0-9_]*$/;
+const MAX_TOOL_NAME = 50;
+
+/**
+ * The rows that parse. A row with a wrong shape is skipped, so it cannot stop every module's registry.
+ * TBX-2, SEC-9, as `_valid` in declared_tools.py: a master row is a connector identifier, and a callable
+ * row is `<c>__<t>` with `requires === <c>`, a master row of its own module (among the rows read). No
+ * other link counts: a native or another connector's master would open the row by a key that is not its
+ * connector's switch.
+ */
+function parseDynamicRows(rows) {
+  const skip = (name) => logToolboxRest('drift', 'WARN', `module_tool row '${name}' is skipped: a column has a wrong shape`);
+  const parsed = rows.flatMap((r) => {
+    const result = DynamicToolRow.safeParse(r);
+    if (result.success) return [result.data];
+    skip(r.tool_name);
+    return [];
+  });
+  // PLN-3: a master counts only after its own row parsed and was approved, so a child of a malformed or
+  // pending master is no declaration and never reaches context.dynamicTools.
+  const masters = new Set(parsed.filter((r) => r.reviewed && CONNECTOR.test(r.tool_name)).map((r) => `${r.module}/${r.tool_name}`));
+  const ownMaster = ({ tool_name: name, requires, module }) => (!name.includes('__') ? CONNECTOR.test(name)
+    : typeof requires === 'string' && name.length <= MAX_TOOL_NAME && name.startsWith(`${requires}__`)
+      && TOOL_PART.test(name.slice(requires.length + 2)) && masters.has(`${module}/${requires}`));
+  return parsed.filter((r) => ownMaster(r) || (skip(r.tool_name), false));
+}
+
+/**
+ * A manifest tool named like a connector row is a master-name collision (TBX-2). The whole connector
+ * group is blocked: that row and the rows that require it. A valid callable row requires its own
+ * connector, so `requires` is its group (PLN-3: never a name prefix, which would sweep `gw___search` of
+ * `gw_` into the group of `gw`). The manifest tool keeps its name but is `reserved`: it never inherits
+ * the enablement key the connector holds.
+ */
+function withoutCollidedRows(rows, reserved) {
+  const reservedKeys = new Set([...reserved].map(keyIdentity));
+  return rows.filter((r) => !reservedKeys.has(keyIdentity(String(r.tool_name)))
+    && !(typeof r.requires === 'string' && reservedKeys.has(keyIdentity(r.requires))));
+}
+
+/**
+ * Run `read(query)` on one connection, inside one REPEATABLE READ, read-only transaction WITH
+ * CONSISTENT SNAPSHOT (plan §1, "One consistent read"): every statement of `read` sees one moment.
+ * The connection is held only for the reads, so `read` must use `query`, never the pool (its limit
+ * is small: a pool read inside would wait for the connection this one holds). A connection whose
+ * ROLLBACK fails is destroyed, never pooled with an open snapshot. A snapshot that cannot open is
+ * a DB failure (503), as for the strict scope loaders.
+ */
+export async function withConsistentSnapshot(read) {
+  let conn;
+  try {
+    conn = await getCronPool().getConnection();
+    await conn.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    await conn.query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+  } catch (err) {
+    conn?.destroy();
+    throw new ScopeUnavailableError(`registry snapshot failed: ${errorCategory(err)}`);
+  }
+  try {
+    return await read((sql, params) => conn.query(sql, params));
+  } finally {
+    try {
+      await conn.query('ROLLBACK');
+      conn.release();
+    } catch {
+      conn.destroy();
+    }
+  }
+}
+
+/**
+ * Does a connector's name collide with a native tool name now (TBX-2)? The per-call check uses it on
+ * the live snapshot, so a native tool declared after a session opened still blocks the group.
+ */
+export async function dynamicRowCollides(query, row, manifestToolNames) {
+  const reserved = await loadReservedNames(query, manifestToolNames);
+  return withoutCollidedRows([row], reserved).length === 0;
+}
+
+/**
+ * The `dynamicToolGate` of each module that opted in (plan §1): the module's own check of its own state,
+ * exported next to `register()`. It is loaded before any session, so the registry build can run its
+ * batch form inside the snapshot. A file that fails to load has no gate; the module then fails to load in
+ * the registration loop below, and its rows are unavailable there.
+ */
+async function loadDynamicGates(modules) {
+  const gates = new Map();
+  for (const mod of modules) {
+    if (mod.dynamic_tools !== true) continue;
+    for (const file of discoverToolboxFiles(mod._path)) {
+      try {
+        const loaded = await import(file);
+        if (typeof loaded.dynamicToolGate === 'function') gates.set(mod.name, loaded.dynamicToolGate);
+      } catch {
+        // reported by the registration loop
+      }
+    }
+  }
+  return gates;
+}
+
+/**
+ * The names of the rows a module's gate accepts, with ONE batch call per module on the registry's
+ * snapshot, so the query count does not grow with the number of tools. A module with no gate accepts
+ * all (the generic checks still apply). A gate that throws (its tables are missing, a failed read) accepts
+ * none: that module lists nothing, and the others are not affected (SEC-9).
+ */
+async function gateAccepted(gates, rawRows, query) {
+  const byModule = new Map();
+  for (const r of rawRows) byModule.set(r.module, [...(byModule.get(r.module) ?? []), r]);
+  const accepted = new Set();
+  for (const [module, rows] of byModule) {
+    const gate = gates.get(module);
+    if (!gate) { for (const r of rows) accepted.add(r.tool_name); continue; }
+    try {
+      const names = typeof gate.many === 'function'
+        ? await gate.many(rows, query)
+        : new Set((await Promise.all(rows.map(async (r) => ((await gate(r, query)) ? r.tool_name : null)))).filter(Boolean));
+      for (const name of names) accepted.add(name);
+    } catch (err) {
+      logToolboxRest('drift', 'WARN', `module '${module}' dynamic tool gate failed: ${errorCategory(err)}; its rows are not listed`);
+    }
+  }
+  return accepted;
+}
+
+/**
+ * `loadOverrides(query)`: the caller's scope loader, `{ overrides, agentViewMeta }`. It runs inside
+ * the registry's snapshot, with the reservations and the rows (TBX-2: a key and its owner are read
+ * from one moment). Without one, the lenient scoped loader of `agentViewId` runs.
+ */
+export async function registerTools(server, context, agentViewId = null, loadOverrides = null) {
+  const modules = scanModules();
+  const manifestTools = modules.flatMap((m) => (m.tools || []).map((t) => t.name));
+  const manifestToolNames = new Set(manifestTools);
+  const gates = await loadDynamicGates(modules);
+  const { reserved, rawRows, accepted, overrides: dbOverrides, agentViewMeta } = await withConsistentSnapshot(async (query) => {
+    // The reservation is read first: a cut reservation fails the registry before any row is read.
+    const held = await loadReservedNames(query, manifestToolNames);
+    const rows = await loadDynamicToolRows(
+      query, modules.filter((m) => m.dynamic_tools === true).map((m) => m.name), manifestTools.length,
+    );
+    return {
+      reserved: held,
+      rawRows: rows,
+      // The module's own gate, on the same snapshot as the rows and the approval (plan §1).
+      accepted: await gateAccepted(gates, rows, query),
+      ...(loadOverrides ? await loadOverrides(query) : await loadScopedDbOverrides(agentViewId, query)),
+    };
+  });
+  for (const name of reserved) {
+    logToolboxRest('drift', 'WARN', `module_tool connector '${name}' is blocked: a module.json declares that tool`);
+  }
+  // S23, TBX-2: only a row whose live hash the catalog approved is declared at all. A pending,
+  // malformed or collided row is no name the gate, a module's register() or a session can use.
+  const dynamicRows = parseDynamicRows(withoutCollidedRows(rawRows.filter((r) => accepted.has(r.tool_name)), reserved))
+    .filter((r) => r.reviewed);
+  const registrable = new Set(dynamicRows.map((r) => r.tool_name));
+  const dynamicNames = new Set(rawRows.map((r) => r.tool_name));
+  const globalOnly = new Set(dynamicRows.filter((r) => !r.tool_name.includes('__')).map((r) => r.tool_name));
 
   // Resolve module-level config (system.json fields) — passed to JS tools via context
   const moduleConfigs = await loadModuleConfigs(dbOverrides);
@@ -859,6 +1144,12 @@ export async function registerTools(server, context, agentViewId = null, preload
         labelsByTool.set(t.name, labels);
       }
     }
+    for (const r of dynamicRows) {
+      if (r.module !== mod.name) continue;
+      declaredToolNames.add(r.tool_name); owned.add(r.tool_name);
+      if (r.requires) requiresByTool.set(r.tool_name, r.requires);
+      labelsByTool.set(r.tool_name, new Set(r.default_labels));
+    }
     declaredByModule.set(mod.name, owned);
   }
   // Set while a module's register() runs, so both the gate and the server.tool wrapper can
@@ -882,7 +1173,7 @@ export async function registerTools(server, context, agentViewId = null, preload
   const enabledCheck = (toolName) => {
     const owned = currentModule ? declaredByModule.get(currentModule) : declaredToolNames;
     const state = toolChainState(toolName, {
-      declared: owned || new Set(), requiresByTool, dbOverrides, configDefaults,
+      declared: owned || new Set(), requiresByTool, dbOverrides, configDefaults, reserved, globalOnly,
     });
     if (state === 'undeclared' && currentModule) undeclaredLookups.push({ name: toolName, module: currentModule });
     return state === 'enabled';
@@ -921,11 +1212,31 @@ export async function registerTools(server, context, agentViewId = null, preload
   const adapterModuleByName = new Map(enabledTools.map(t => [t.name, t.module]));
   const originalTool = server.tool.bind(server);
   server.tool = (name, desc, schema, handler, options = {}) => {
+    // TBX-2: a name a connector holds is never a handler. A reserved native name stays the connector's
+    // while its rows exist (also when its module is off), and a master switch has no handler (plan §2).
+    if (reserved.has(name) || globalOnly.has(name)) {
+      logToolboxRest('drift', 'WARN', `Module '${currentModule}' tried to register '${name}', a name a module_tool connector holds: refused`);
+      return undefined;
+    }
+    // A dynamic name (a `module_tool` row, or `__` that no manifest name may hold) registers only if
+    // its row is declared above: a module cannot list a tool that waits for review (TBX-2, S23).
+    if (dynamicNames.has(name) || name.includes('__')) {
+      if (!registrable.has(name)) {
+        logToolboxRest('drift', 'WARN', `Module '${currentModule}' tried to register '${name}', which is not an approved module_tool row: refused`);
+        return undefined;
+      }
+      // The module's own key and requires chain, also when the module did not ask the gate first.
+      if (!enabledCheck(name)) return undefined;
+    }
     allToolNames.push(name);
     if (currentModule) registeredBy.push({ name, module: currentModule });
     const strategy = options.resultStrategy !== undefined ? options.resultStrategy : 'text';
     const wrapped = wrapHandler(handler, name, strategy, offloadConfig);
-    tools.set(name, { schema, handler: wrapped, module: currentModule ?? adapterModuleByName.get(name) ?? null });
+    // `options.argumentSchema` is the full validator of a tool whose input is a JSON Schema (root rules kept).
+    tools.set(name, {
+      schema, argumentSchema: options.argumentSchema, handler: wrapped,
+      module: currentModule ?? adapterModuleByName.get(name) ?? null,
+    });
     return originalTool(name, desc, schema, wrapped);
   };
 
@@ -959,7 +1270,9 @@ export async function registerTools(server, context, agentViewId = null, preload
         if (typeof toolModule.register === 'function') {
           currentModule = mod.name;
           try {
-            await toolModule.register(server, enrichedContext);
+            await toolModule.register(server, {
+              ...enrichedContext, dynamicTools: dynamicRows.filter((r) => r.module === mod.name),
+            });
           } finally {
             currentModule = null;
           }
@@ -977,11 +1290,12 @@ export async function registerTools(server, context, agentViewId = null, preload
     }
   }
 
-  // Manifests are the admin Tools screen / tool:list source of truth (both read module.json
-  // tools[] only), so a name registered here but absent there is live yet invisible and its
-  // tools/<name>/is_enabled key cannot be flipped in admin. module:validate catches the
-  // string-literal cases statically; this catches names computed at runtime too (upstream MCP
-  // passthrough). Compared PER MODULE: a name declared by a DIFFERENT module must not excuse it.
+  // The declarations are the admin Tools screen / tool:list source of truth: module.json tools[]
+  // and, for a module with `dynamic_tools`, its approved module_tool rows (declared_tools.py). A
+  // name registered here but absent there is live yet invisible and its tools/<name>/is_enabled key
+  // cannot be flipped in admin. module:validate catches the string-literal cases statically; this
+  // catches names computed at runtime too. Compared PER MODULE: a name declared by a DIFFERENT
+  // module must not excuse it.
   const reported = new Map();   // module -> Set(name), so a repeat is reported once
   const undeclaredToolNames = [];
   // Both paths matter: a module that registers without consulting the gate (caught by
@@ -1000,9 +1314,11 @@ export async function registerTools(server, context, agentViewId = null, preload
   undeclaredToolNames.sort((a, b) => a.name.localeCompare(b.name));
   for (const { name, module } of undeclaredToolNames) {
     logToolboxRest('drift', 'WARN',
-      `Module '${module}' exposed or queried tool '${name}', which it does not declare in its ` +
-      `module.json tools[] — the gate denies undeclared names, and an undeclared tool would be ` +
-      `invisible in the admin Tools screen and in tool:list. Add it to that module's tools[].`);
+      `Module '${module}' exposed or queried tool '${name}', which it does not declare — the gate ` +
+      `denies undeclared names, and an undeclared tool would be invisible in the admin Tools screen ` +
+      `and in tool:list. ` + (name.includes('__')
+        ? `A name with '__' is declared only by an approved module_tool row of that module ("dynamic_tools": true).`
+        : `Add it to that module's module.json tools[].`));
   }
 
   // A tool whose module failed to load is unavailable, not unknown: telling the caller
@@ -1012,7 +1328,7 @@ export async function registerTools(server, context, agentViewId = null, preload
     for (const name of declaredByModule.get(mod) || []) unavailableTools.add(name);
   }
   const isEnabled = (toolName, overrides) => toolChainState(toolName, {
-    declared: declaredToolNames, requiresByTool, dbOverrides: overrides, configDefaults,
+    declared: declaredToolNames, requiresByTool, dbOverrides: overrides, configDefaults, reserved, globalOnly,
   }) === 'enabled';
   // The manifest `labels`, plus `stub-in-test` for `tools/{name}/sensitive` = '1' in the module's
   // config.json — the compatibility translation ROADMAP.md lists for removal. A property of the
@@ -1023,8 +1339,14 @@ export async function registerTools(server, context, agentViewId = null, preload
     return labels;
   };
 
+  // The registered tools that a `module_tool` row declares, with the declaration this session listed. The
+  // dispatcher re-checks that pair against the live row on every call (plan §1).
+  const dynamic = new Map();
+  for (const r of dynamicRows) {
+    if (tools.has(r.tool_name)) dynamic.set(r.tool_name, { id: r.id, module: r.module, tool_name: r.tool_name, requires: r.requires, contract_hash: r.contract_hash });
+  }
   return {
     toolNames: allToolNames, healthchecks, agentViewMeta, undeclaredToolNames,
-    tools, unavailableTools, isEnabled, defaultLabels,
+    tools, unavailableTools, isEnabled, defaultLabels, dynamic, dynamicGates: gates, manifestToolNames,
   };
 }

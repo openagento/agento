@@ -20,6 +20,7 @@ REPO = Path(__file__).resolve().parents[4]
 OUTPUT_SENTINEL = "PARTIAL-AGENT-OUTPUT-3d7e"
 
 
+@pytest.mark.usefixtures("toolbox_only_run_config")
 class TestCredentialFreeRunIsReallyCredentialFree:
     """A run dir is COPIED from the current build, which may already hold credentials a
     previous `materialize_agent_credentials` wrote. So proceeding with `credential=None`

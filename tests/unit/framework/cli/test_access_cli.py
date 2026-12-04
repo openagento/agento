@@ -146,7 +146,7 @@ def test_grant_add_admin_panel_operation_has_no_scope(mock_connect, monkeypatch,
 ])
 def test_check_grant_refuses_the_wrong_scope(kind, name, workspace_id, agent_view_id):
     with pytest.raises(accounts.AccessError):
-        accounts._check_grant(kind, name, workspace_id, agent_view_id)
+        accounts._check_grant(MagicMock(), kind, name, workspace_id, agent_view_id)
 
 
 @patch.object(access, "_connect")

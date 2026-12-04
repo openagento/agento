@@ -13,5 +13,8 @@
   ],
   "mailbox_stall_after": [
     {"name": "mailbox_stall_alert", "class": "src.observers.MailboxStalledAlertObserver", "order": 100}
+  ],
+  "connector_status_change_after": [
+    {"name": "connector_error_alert", "class": "src.observers.ConnectorErrorAlertObserver", "order": 100}
   ]
 }

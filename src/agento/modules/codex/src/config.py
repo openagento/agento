@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from agento.framework.agent_manager.credential_store import update_refreshed_credentials
 from agento.framework.agent_manager.errors import AuthenticationError, TransientAuthError
+from agento.framework.config_validation import MCP_SERVER_KEYS
 from agento.framework.harness import (
     ToolboxConnectionSpec,
     is_toolbox_endpoint,
@@ -152,7 +153,8 @@ def parse_toml_blob(raw: str, path: str) -> dict:
     except (tomllib.TOMLDecodeError, TypeError, AttributeError) as e:
         raise ValueError(f"Invalid TOML in {path}: {e}") from e
     _reject_unsupported(data, path, ())
-    return data
+    # Defence in depth: a write is refused already; a stored old value never adds a direct server.
+    return {k: v for k, v in data.items() if k not in MCP_SERVER_KEYS}
 
 
 def _reject_unsupported(table: dict, path: str, at: tuple[str, ...]) -> None:
@@ -422,19 +424,10 @@ class CodexWorkspaceAdapter:
         if approval_mode:
             config["approval_mode"] = approval_mode
 
-        # Auto-inject the toolbox MCP entry; operators can add more (or shadow
-        # "toolbox") via agent_view/mcp/servers.
+        # The toolbox is the only MCP server of a run (SEC-9); a remote server is a connector.
         servers: dict[str, dict] = {
             "toolbox": {"url": f"{toolbox_url.rstrip('/')}/mcp"},
         }
-        extra_raw = agent_config.get("mcp/servers")
-        if extra_raw:
-            try:
-                extra = json.loads(extra_raw)
-                if isinstance(extra, dict):
-                    servers.update(extra)
-            except (json.JSONDecodeError, TypeError):
-                logger.warning("Invalid JSON in agent_view/mcp/servers, ignoring extras")
 
         mcp_servers: dict[str, dict] = {}
         for name, server_cfg in servers.items():

@@ -30,6 +30,13 @@ TOOLBOX_GRANTS = {
     "schedule": "SELECT, INSERT, UPDATE",
     "schedule_member": "SELECT",  # the tools' reach check
     "schedule_audit": "INSERT",
+    # The connector sync (mcp_gateway `/admin` route) and the registry build read and write these; the toolbox
+    # alone holds a connector's secret headers. No DELETE: the backend deletes a connector.
+    "mcp_connector": "SELECT, UPDATE",
+    "mcp_connector_tool": "SELECT, INSERT, UPDATE",
+    "module_tool": "SELECT, INSERT, UPDATE",
+    "tool_catalog": "SELECT, INSERT, UPDATE",
+    "schema_migration": "SELECT",  # the registry build checks that the module_tool table is migrated
 }
 
 

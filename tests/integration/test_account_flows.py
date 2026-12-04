@@ -1216,7 +1216,7 @@ def test_the_operator_path_may_still_reset_the_dependent(conn, fake_module):
 @pytest.fixture
 def conveying(conn):
     """Two roles with NO panel leaf: one holds a tool grant on a workspace, one is a miniapp member."""
-    from agento.framework.access.accounts import declared_tools
+    from agento.framework.tool_enablement import declared_tool_names as declared_tools
 
     accounts.create_role(conn, "scoped", "Scoped")
     accounts.create_role(conn, "member", "Member")
@@ -1283,7 +1283,7 @@ def test_a_bad_sender_header_refuses_a_resend_and_keeps_the_previous_token(conn,
 
 @pytest.mark.parametrize("late", ["scoped grant", "miniapp membership"])
 def test_a_grant_or_membership_committed_after_the_actor_check_still_refuses_the_assignment(conn, monkeypatch, late):
-    from agento.framework.access.accounts import declared_tools
+    from agento.framework.tool_enablement import declared_tool_names as declared_tools
 
     delegate = _roles(conn)
     session, _ = sessions.create_session(conn, delegate)  # a real session: the actor check reads it first

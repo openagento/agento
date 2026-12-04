@@ -7,7 +7,7 @@ import { apiFetch } from "./apiFetch";
 import type { PanelModule } from "./contract";
 import { LIVE_REFETCH_MS } from "./query";
 
-const Modules = createContext<PanelModule[]>([]);
+export const Modules = createContext<PanelModule[]>([]);
 
 export function PanelModulesProvider({ modules, children }: { modules: PanelModule[]; children: ReactNode }) {
   return <Modules.Provider value={modules}>{children}</Modules.Provider>;

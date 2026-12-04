@@ -1,0 +1,7 @@
+{
+  "screens": [
+    {"title": "Connectors", "leaves": [
+      {"id": "mcp_gateway", "title": "View, add, change, test, refresh, switch and delete connectors, and set their credentials"}
+    ]}
+  ]
+}

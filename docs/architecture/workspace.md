@@ -455,8 +455,7 @@ still no need to pass `workspace_code`/`agent_view_code`: the toolbox resolves t
 `agent_view_id` it derived.
 
 **Only the toolbox's own MCP entry is touched.** The adapter matches an entry by origin **and** path
-(`/mcp` or `/sse`), never by substring, so a third-party MCP server an operator added under
-`agent_view/mcp/servers` never receives the capability. A misconfigured `core/toolbox/url` raises and the
+(`/mcp` or `/sse`), never by substring, so a third-party MCP server never receives the capability (and a run with one does not start). A misconfigured `core/toolbox/url` raises and the
 run fails, rather than scattering the token.
 
 **Interactive runs go through the same path.** `agent_view:prepare-run` mints an `mcp_interactive`

@@ -1,0 +1,68 @@
+{
+  "_comment": "Shared truth table for the mcp_gateway tool gate. Read by BOTH src/agento/toolbox/tests/mcp-gateway/gate-parity.test.js (dynamicToolGate.many and the per-call dynamicToolGate) and tests/unit/modules/mcp_gateway/test_gate_parity.py (ConnectorGate.accepted). Two gates that disagree are fail-open on one side, so the table lives in one file. `bindings` maps a tool id to the identifier of the connector its mcp_connector_tool row belongs to.",
+  "cases": [
+    {
+      "why": "a synced master tool is accepted",
+      "connectors": [{"identifier": "gw", "synced": true}],
+      "rows": [{"id": 1, "tool_name": "gw", "requires": "gw"}],
+      "bindings": {},
+      "accepted": ["gw"]
+    },
+    {
+      "why": "an unsynced connector accepts nothing",
+      "connectors": [{"identifier": "gw", "synced": false}],
+      "rows": [{"id": 1, "tool_name": "gw", "requires": "gw"}, {"id": 2, "tool_name": "gw__a", "requires": "gw"}],
+      "bindings": {"2": "gw"},
+      "accepted": []
+    },
+    {
+      "why": "a bound callable tool is accepted",
+      "connectors": [{"identifier": "gw", "synced": true}],
+      "rows": [{"id": 2, "tool_name": "gw__a", "requires": "gw"}],
+      "bindings": {"2": "gw"},
+      "accepted": ["gw__a"]
+    },
+    {
+      "why": "a callable tool without a binding is refused",
+      "connectors": [{"identifier": "gw", "synced": true}],
+      "rows": [{"id": 2, "tool_name": "gw__a", "requires": "gw"}],
+      "bindings": {},
+      "accepted": []
+    },
+    {
+      "why": "a tool bound to another connector than its requires is refused",
+      "connectors": [{"identifier": "gw", "synced": true}, {"identifier": "other", "synced": true}],
+      "rows": [{"id": 1, "tool_name": "gw__a", "requires": "gw"}, {"id": 2, "tool_name": "gw__b", "requires": "gw"}],
+      "bindings": {"1": "gw", "2": "other"},
+      "accepted": ["gw__a"]
+    },
+    {
+      "why": "requires null falls back to the tool name",
+      "connectors": [{"identifier": "gw", "synced": true}],
+      "rows": [{"id": 1, "tool_name": "gw", "requires": null}],
+      "bindings": {},
+      "accepted": ["gw"]
+    },
+    {
+      "why": "requires empty string is kept, not replaced by the tool name",
+      "connectors": [{"identifier": "gw", "synced": true}],
+      "rows": [{"id": 1, "tool_name": "gw", "requires": ""}],
+      "bindings": {},
+      "accepted": []
+    },
+    {
+      "why": "requires empty string on a callable tool is refused even when the binding names the tool's own connector",
+      "connectors": [{"identifier": "gw", "synced": true}],
+      "rows": [{"id": 2, "tool_name": "gw__a", "requires": ""}],
+      "bindings": {"2": "gw"},
+      "accepted": []
+    },
+    {
+      "why": "no rows, nothing accepted",
+      "connectors": [{"identifier": "gw", "synced": true}],
+      "rows": [],
+      "bindings": {},
+      "accepted": []
+    }
+  ]
+}

@@ -1,10 +1,10 @@
 import { useRef, useState, type ReactNode } from "react";
-import { Ban, ChartColumn, Eraser, LogIn } from "lucide-react";
+import { Ban, ChartColumn, Eraser, LogIn, Power } from "lucide-react";
 import { Drawer, Group, Modal, Progress, Stack, Table, Text, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { apiFetch, useCan, useErrorText, useMutation, useQuery, useQueryClient } from "@agento/api";
 import {
-  Button, ConfirmDialog, DataTable, IconAction, numberFormat, PageHeader, StatusBadge, Timestamp, useFormat, useLocale, useLookup, useT, withElements,
+  Clip, Button, ConfirmDialog, DataTable, IconAction, numberFormat, PageHeader, StatusBadge, Timestamp, useFormat, useLocale, useLookup, useT, withElements,
   type Column, type Translate,
 } from "@agento/ui";
 import { AddCredentialModal, LoginSteps, PriorityCell, useLeaveLogin } from "./CredentialAdd";
@@ -93,7 +93,7 @@ function LoginModal({ c, loginId, startError, onRetry, onClose }: {
   );
 }
 
-type Action = { kind: "clear-error" | "disable"; credential: Credential };
+type Action = { kind: "clear-error" | "disable" | "enable"; credential: Credential };
 
 function UsageDrawer({ c, onClose }: { c: Credential | null; onClose: () => void }) {
   const t = useT("panel");
@@ -174,8 +174,9 @@ export function Credentials() {
   const run = useMutation({
     mutationFn: (a: Action) => apiFetch(`/api/admin/credentials/${a.credential.id}/${a.kind}`, { method: "POST" }),
     onSuccess: (_r, a) => {
-      notifications.show({ message: a.kind === "disable"
-        ? t("credentials.disabled", { label: a.credential.label }) : t("credentials.error_cleared", { label: a.credential.label }) });
+      notifications.show({ message: a.kind === "disable" ? t("credentials.disabled", { label: a.credential.label })
+        : a.kind === "enable" ? t("credentials.enabled", { label: a.credential.label })
+          : t("credentials.error_cleared", { label: a.credential.label }) });
       setAction(null);
       void qc.invalidateQueries({ queryKey: ["admin-credentials"] });
     },
@@ -183,7 +184,7 @@ export function Credentials() {
   });
 
   const columns: Column<Credential>[] = [
-    { id: "scope", header: t("credentials.column.scope"), cell: (c) => <code>{c.scope}</code>, sortValue: (c) => c.scope },
+    { id: "scope", header: t("credentials.column.scope"), cell: (c) => <Clip text={c.scope}><code>{c.scope}</code></Clip>, sortValue: (c) => c.scope },
     { id: "label", header: t("credentials.column.label"), cell: (c) => c.label, sortValue: (c) => c.label },
     { id: "status", header: t("credentials.column.status"), cell: (c) => whole(credentialBadge(t, c)), sortValue: (c) => c.status },
     { id: "priority", header: t("credentials.column.priority"), cell: (c) => <PriorityCell c={c} />, sortValue: (c) => c.priority },
@@ -196,6 +197,7 @@ export function Credentials() {
         <IconAction label={t("credentials.usage")} icon={<ChartColumn size={16} />} onClick={() => setDetail(c)} />
         {c.enabled && c.type === "oauth" && <IconAction label={t("credentials.relogin")} icon={<LogIn size={16} />} onClick={() => beginLogin(c)} />}
         {inError(c) && <IconAction label={t("credentials.clear_error")} icon={<Eraser size={16} />} onClick={() => setAction({ kind: "clear-error", credential: c })} />}
+        {!c.enabled && <IconAction label={t("credentials.enable")} icon={<Power size={16} />} onClick={() => run.mutate({ kind: "enable", credential: c })} />}
         {c.enabled && <IconAction danger label={t("credentials.disable")} icon={<Ban size={16} />} onClick={() => setAction({ kind: "disable", credential: c })} />}
       </Group>
     ) },

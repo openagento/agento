@@ -215,6 +215,14 @@ class TestResolve:
         with pytest.raises(InvalidTestConfig, match="more than"):
             resolve_test_policy({}, _snapshot(), manifests)
 
+    def test_a_queued_policy_drops_explicit_names_of_retired_tools(self, tmp_path):
+        """SCL-1: `job:set-runtime` stores explicit names. A tool retired before the claim is no tool
+        of the run, so its name neither counts against MAX_STUBBED nor reaches the policy."""
+        manifests = [_manifest(tmp_path, "m", {"a": [STUB_IN_TEST]})]
+        retired = [f"gone_{i}" for i in range(MAX_STUBBED)]
+        policy = resolve_test_policy({"stub": retired, "real": ["gone_real"]}, _snapshot(), manifests)
+        assert (policy["stub"], policy["real"], policy["known"]) == (["a"], [], ["m/a"])
+
     def test_effective_labels_are_defaults_plus_adds_minus_removes(self, tmp_path):
         snapshot = _snapshot("finanse", adds={"finanse": {"m/b"}}, removes={STUB_IN_TEST: {"m/a"}})
         assert effective_labels(self._manifests(tmp_path), snapshot) == {
@@ -313,3 +321,76 @@ def test_snapshot_overflow_refuses_test_run(monkeypatch):
     row = {"label_key": "x", "name": "x", "is_protected": 0, "source": None, "tool_name": None, "mode": None}
     with pytest.raises(SnapshotTooLarge):
         load_label_snapshot(_Conn([row, {**row, "label_key": "y"}]), [])
+
+
+def test_a_reservation_change_keeps_the_bootstrap_defaults_of_every_native_tool(tmp_path, monkeypatch):
+    """CODE-5: within one bootstrap, wrapping a native tool in ``ReservedTool`` reads no live config.json:
+    the defaults of an unrelated tool stay those of the bootstrap."""
+    from agento.framework import bootstrap
+    from agento.framework.declared_tools import ReservedTool
+
+    manifests = [_manifest(tmp_path, "m", {"demo": [], "gw": []})]
+    (tmp_path / "m" / "config.json").write_text(json.dumps({"tools/demo/sensitive": "1"}))
+    monkeypatch.setattr(bootstrap, "bootstrapped_at", lambda: 1)
+    first = default_labels_by_tool(manifests)
+    (tmp_path / "m" / "config.json").write_text(json.dumps({}))
+    [m] = manifests
+    reserved = [ModuleManifest(name=m.name, version=m.version, description=m.description, path=m.path,
+                               tools=[m.tools[0], ReservedTool(m.tools[1])])]
+    assert default_labels_by_tool(reserved) == first == {
+        "m/demo": frozenset({STUB_IN_TEST}), "m/gw": frozenset()}
+
+
+# ---- SEC-9: a frozen policy binds a dynamic tool to (module_tool.id, contract_hash) ---------------
+
+def _dynamic_manifest(tmp_path, *, tool_id=7, contract_hash="a" * 40):
+    from agento.framework.declared_tools import DynamicTool
+
+    path = tmp_path / "mcp_gateway"
+    path.mkdir(exist_ok=True)
+    tool = DynamicTool(name="gw__a", labels=["stub-in-test"], module_tool_id=tool_id, contract_hash=contract_hash)
+    return ModuleManifest(name="mcp_gateway", version="1.0.0", description="", path=path, tools=[tool])
+
+
+def test_the_resolved_policy_records_the_declaration_of_a_dynamic_tool(tmp_path):
+    m = _dynamic_manifest(tmp_path)
+    policy = resolve_test_policy({"real": ["gw__a"]}, _snapshot(), [m])
+    assert policy["bound"] == [f"mcp_gateway/gw__a@7:{'a' * 40}"]
+    assert validate_stored_policy(policy) == policy
+
+
+def test_a_native_only_policy_has_no_bound_key(tmp_path):
+    policy = resolve_test_policy({}, _snapshot(), [_manifest(tmp_path, "m", {"t": []})])
+    assert "bound" not in policy
+
+
+@pytest.mark.parametrize(("live", "decision"), [
+    (f"mcp_gateway/gw__a@7:{'a' * 40}", False),           # the declaration the policy resolved
+    (f"mcp_gateway/gw__a@8:{'a' * 40}", None),            # deleted and created again: a new id
+    (f"mcp_gateway/gw__a@7:{'b' * 40}", None),            # a changed definition: a new hash
+    (None, None),
+])
+def test_an_explicit_real_call_of_a_dynamic_tool_needs_the_same_declaration(tmp_path, live, decision):
+    policy = resolve_test_policy({"real": ["gw__a"]}, _snapshot(), [_dynamic_manifest(tmp_path)])
+    assert is_stubbed(policy, "mcp_gateway/gw__a", frozenset({STUB_IN_TEST}), dynamic=live, is_dynamic=True) is decision
+
+
+@pytest.mark.parametrize(("live", "decision"), [
+    (f"mcp_gateway/gw__a@7:{'a' * 40}", False), (f"mcp_gateway/gw__a@9:{'a' * 40}", None),
+    (f"mcp_gateway/gw__a@7:{'c' * 40}", None),
+])
+def test_a_label_based_unstub_of_a_dynamic_tool_needs_the_same_declaration(tmp_path, live, decision):
+    snapshot = _snapshot(removes={STUB_IN_TEST: {"mcp_gateway/gw__a"}})
+    policy = resolve_test_policy({}, snapshot, [_dynamic_manifest(tmp_path)])
+    assert "mcp_gateway/gw__a" in policy["unstub"]
+    assert is_stubbed(policy, "mcp_gateway/gw__a", frozenset({STUB_IN_TEST}), dynamic=live, is_dynamic=True) is decision
+
+
+def test_a_stubbed_dynamic_tool_needs_no_binding(tmp_path):
+    policy = resolve_test_policy({}, _snapshot(), [_dynamic_manifest(tmp_path)])
+    assert is_stubbed(policy, "mcp_gateway/gw__a", frozenset({STUB_IN_TEST}), dynamic=None, is_dynamic=True) is True
+
+
+def test_a_legacy_policy_never_runs_a_dynamic_tool():
+    legacy = {"stub": [], "real": ["gw__a"]}
+    assert is_stubbed(legacy, "mcp_gateway/gw__a", frozenset({STUB_IN_TEST}), is_dynamic=True) is None

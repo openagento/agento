@@ -316,3 +316,11 @@ above. See [scheduler.md](../modules/scheduler.md).
 - [core_config_data](core-config-data.md) — DB table and CLI
 - [Encryption](encryption.md) — obscure fields and AES-256-CBC
 - [Config Testers](testers.md) — declaring a "Test connection" for a field
+
+### `native_config`
+
+A harness passthrough field (`claude/settings`, `codex/config`, `pi/settings`) holds the native
+config of the harness. It declares `"native_config": "json"` or `"toml"`. Then `config:set` and the
+admin editor refuse a value that defines MCP servers (`mcpServers`, `mcp_servers`) and say to make a
+connector instead. The harness strips those keys again when it writes the run config. A `default` with
+MCP servers, or a value other than `json` or `toml`, is a manifest error (`module:validate`).

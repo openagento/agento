@@ -3,7 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useNavigate } from "react-router";
 import { Copy, Settings } from "lucide-react";
 import { apiFetch, LIVE_REFETCH_MS, useErrorText, useQuery } from "@agento/api";
-import { DataTable, IconAction, PageHeader, StatusBadge, useFormat, useT, type BadgeTone, type Column, type Translate } from "@agento/ui";
+import { Clip, DataTable, IconAction, PageHeader, StatusBadge, useFormat, useT, type BadgeTone, type Column, type Translate } from "@agento/ui";
 import { whole } from "./shared";
 
 interface Agent { id: number; code: string; label: string; workspace_code: string; ingress_count: number; build_status: string }
@@ -23,7 +23,7 @@ const copyBuild = async (t: Translate, a: Agent) => {
 };
 
 const columns = (t: Translate, number: (n: number) => string, open: (a: Agent) => void): Column<Agent>[] => [
-  { id: "code", header: t("agents.column.code"), cell: (a) => <code>{a.code}</code>, sortValue: (a) => a.code },
+  { id: "code", header: t("agents.column.code"), cell: (a) => <Clip text={a.code}><code>{a.code}</code></Clip>, sortValue: (a) => a.code },
   { id: "label", header: t("agents.column.label"), cell: (a) => a.label, sortValue: (a) => a.label },
   { id: "workspace", header: t("agents.column.workspace"), cell: (a) => a.workspace_code, sortValue: (a) => a.workspace_code },
   { id: "ingress", header: t("agents.column.ingress"), cell: (a) => number(a.ingress_count), sortValue: (a) => a.ingress_count },

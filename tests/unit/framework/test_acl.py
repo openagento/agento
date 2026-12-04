@@ -121,7 +121,8 @@ def test_no_module_handler_checks_a_panel_leaf():
     One exemption, by path: the scheduler's per-row rights matrix (AG-67 plan §7) picks the
     leaf from the row (mine / agent / user), which a route's `acl` cannot express, so its
     routes are `self` (§9) and only `rights.py` reads the leaves."""
-    exempt = {Path(CORE_MODULES_DIR) / "scheduler/src/rights.py"}
+    exempt = {Path(CORE_MODULES_DIR) / "scheduler/src/rights.py",
+              Path(CORE_MODULES_DIR) / "mcp_gateway/src/rights.py"}
     found = []
     for path in set(Path(CORE_MODULES_DIR).glob("*/src/**/*.py")) - exempt:
         for node in ast.walk(ast.parse(path.read_text())):

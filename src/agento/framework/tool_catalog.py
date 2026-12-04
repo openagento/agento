@@ -21,6 +21,7 @@ import pymysql
 from .access.accounts import AccessError
 from .config_resolver import path_to_env_key, read_config_defaults
 from .config_schema import env_allowed, is_toolbox_only
+from .declared_tools import declared_tools
 from .module_loader import ModuleManifest
 
 RISK_KEYS = ("private-data", "untrusted-content", "external-communication")
@@ -196,19 +197,31 @@ def _labels_of(raw: object) -> frozenset[str]:
     return frozenset(parsed or ())
 
 
+# A catalog row `c` that no `module_tool` row declares. In the read AND in every write: discovery can
+# declare a former manifest tool after the read, and the write by id must not take its row back (PLN-3).
+_NOT_DISCOVERED = ("NOT EXISTS (SELECT 1 FROM module_tool mt "
+                   "WHERE c.source = CONCAT(%s, mt.module) AND c.tool_name = mt.tool_name)")
+
+# The rows of one guarded INSERT statement (SCL-1): 7 placeholders each, far below the packet limit.
+_INSERT_CHUNK = 500
+
+
 def sync_catalog(conn, entries: Iterable[CatalogEntry]) -> SyncResult:
     """Make the ``module:*`` rows match ``entries``, in one transaction.
 
     Writes only what differs; a changed contract bumps ``revision``, so an editor opened on
     the old contract gets a conflict. A row not in ``entries`` is marked absent, never deleted.
+    A row that a ``module_tool`` row declares is never read, so never written: its contract,
+    review state and presence belong to the module's discovery, which writes them with the
+    declaration in one transaction (D-MCP-GW-1, plan §4).
     """
     wanted = {(e.source, e.tool_name): e for e in entries}
     try:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT id, source, tool_name, alias, toolset, description, default_labels, "
-                "contract_hash, present FROM tool_catalog WHERE source LIKE %s",
-                (f"{SOURCE_PREFIX}%",),
+                f"contract_hash, present FROM tool_catalog c WHERE source LIKE %s AND {_NOT_DISCOVERED}",
+                (f"{SOURCE_PREFIX}%", SOURCE_PREFIX),
             )
             existing = {(r["source"], r["tool_name"]): r for r in cur.fetchall()}
             inserts, updates = [], []
@@ -221,32 +234,45 @@ def sync_catalog(conn, entries: Iterable[CatalogEntry]) -> SyncResult:
                       row["contract_hash"], bool(row["present"])) != (
                         e.alias, e.toolset, e.description, e.default_labels, e.contract_hash, True):
                     bump = int(row["contract_hash"] != e.contract_hash)
-                    updates.append((e.alias, e.toolset, e.description, labels, bump, e.contract_hash, row["id"]))
+                    updates.append((e.alias, e.toolset, e.description, labels, bump, e.contract_hash, row["id"],
+                                    SOURCE_PREFIX))
             gone = sorted(r["id"] for key, r in existing.items() if key not in wanted and r["present"])
-            if inserts:
-                cur.executemany(
+            # The counts are the rows each guarded write changed (affected rows), never the work
+            # queued from the read: discovery can take a row between the two (BUG).
+            inserted = changed = absent = 0
+            for i in range(0, len(inserts), _INSERT_CHUNK):
+                # PLN-3: the insert checks the ownership too. CODE-8: one statement per chunk, since
+                # the driver's executemany batches only a plain `INSERT ... VALUES`.
+                chunk = inserts[i:i + _INSERT_CHUNK]
+                cur.execute(
                     "INSERT INTO tool_catalog (source, tool_name, alias, toolset, description, "
-                    "default_labels, contract_hash) VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                    "ON DUPLICATE KEY UPDATE id = id",
-                    inserts,
+                    "default_labels, contract_hash) SELECT * FROM (SELECT %s AS source, %s AS tool_name, "
+                    "%s AS alias, %s AS toolset, %s AS description, %s AS default_labels, %s AS contract_hash"
+                    + " UNION ALL SELECT %s, %s, %s, %s, %s, %s, %s" * (len(chunk) - 1)
+                    + f") c WHERE {_NOT_DISCOVERED} ON DUPLICATE KEY UPDATE id = tool_catalog.id",
+                    (*(v for row in chunk for v in row), SOURCE_PREFIX),
                 )
+                inserted += cur.rowcount
             if updates:
                 cur.executemany(
-                    "UPDATE tool_catalog SET alias = %s, toolset = %s, description = %s, "
+                    "UPDATE tool_catalog c SET alias = %s, toolset = %s, description = %s, "
                     "default_labels = %s, revision = revision + %s, contract_hash = %s, present = 1 "
-                    "WHERE id = %s",
+                    f"WHERE id = %s AND {_NOT_DISCOVERED}",
                     updates,
                 )
+                changed = cur.rowcount
             if gone:
                 cur.execute(
-                    f"UPDATE tool_catalog SET present = 0 WHERE id IN ({', '.join(['%s'] * len(gone))})",
-                    tuple(gone),
+                    f"UPDATE tool_catalog c SET present = 0 WHERE id IN ({', '.join(['%s'] * len(gone))}) "
+                    f"AND {_NOT_DISCOVERED}",
+                    (*gone, SOURCE_PREFIX),
                 )
+                absent = cur.rowcount
         conn.commit()
     except Exception:
         conn.rollback()
         raise
-    return SyncResult(inserted=len(inserts), changed=len(updates), absent=len(gone))
+    return SyncResult(inserted=inserted, changed=changed, absent=absent)
 
 
 def load_catalog(conn, *, manifests: Iterable[ModuleManifest] | None = None) -> list[CatalogTool]:
@@ -254,7 +280,7 @@ def load_catalog(conn, *, manifests: Iterable[ModuleManifest] | None = None) -> 
     if manifests is None:
         from .bootstrap import get_manifests
 
-        manifests = get_manifests()
+        manifests = declared_tools(conn, get_manifests())
     requires = {
         (f"{SOURCE_PREFIX}{m.name}", t["name"]): t.get("requires")
         for m in manifests for t in m.tools if isinstance(t, dict) and isinstance(t.get("name"), str)

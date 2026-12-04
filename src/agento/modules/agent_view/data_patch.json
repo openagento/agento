@@ -11,6 +11,10 @@
         {
             "name": "SplitProviderIntoHarness",
             "class": "src.patches.split_provider_into_harness.SplitProviderIntoHarness"
+        },
+        {
+            "name": "RemoveDirectMcpServers",
+            "class": "src.patches.remove_direct_mcp_servers.RemoveDirectMcpServers"
         }
     ]
 }

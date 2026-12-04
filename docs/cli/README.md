@@ -50,6 +50,7 @@
 | `agent_view:identity:show <code>` | Show the stored SSH identity (public key + fingerprint; never the private key) |
 | `agent_view:identity:check <code>` | Verify the stored SSH private key parses and pairs with the stored public key (never prints the key) |
 | **Tools** | |
+| `connector:add\|list\|update\|delete\|test\|sync\|enable\|disable` | Manage MCP connectors ([details](connector.md)) |
 | `tool:list [--agent-view <code>]` | List registered tools with enabled/disabled status ([details](tools.md)) |
 | `tool:enable <name> [--agent-view <code>]` | Enable a tool at given scope ([details](tools.md)) |
 | `tool:disable <name> [--agent-view <code>]` | Disable a tool at given scope ([details](tools.md)) |

@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import { fileURLToPath } from 'node:url';
+import { jsonSchemaToZodShape } from '../json-schema-zod.js';
 
 // Static imports: vite cannot resolve a computed specifier's node_modules context, so a
 // dynamic import() of these files breaks their own deps. The modules-with-toolbox set is
@@ -47,6 +48,7 @@ export function stubContext(upstreamTools = []) {
     agentViewId: 1,
     artifactsDir: '/tmp/artifacts',
     isToolEnabled: () => true,
+    jsonSchemaToZodShape,
     fileManager: { downloadAndConvert: vi.fn(), converterRegistry: { register: vi.fn() } },
     bitbucketAuthFactory: () => auth,
     graphAuthFactory: () => auth,

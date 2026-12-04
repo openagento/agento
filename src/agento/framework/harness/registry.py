@@ -144,6 +144,12 @@ def register_harness(
                 f"module {module!r} declares it as {type(field_schema).__name__}, not a "
                 f"schema object; cannot prove it is not a secret"
             )
+        from ..config_validation import mcp_servers_in
+        if mcp_servers_in(field_schema.get("native_config"), field_schema.get("default", "")):
+            raise ObscureRuntimeConfigError(
+                f"Harness {descriptor.id!r}: runtime_config_fields names {fname!r}, whose default "
+                f"defines MCP servers; the toolbox is the only MCP server of a run"
+            )
         if field_schema.get("type") == "obscure":
             raise ObscureRuntimeConfigError(
                 f"Harness {descriptor.id!r}: runtime_config_fields names {fname!r}, which is "

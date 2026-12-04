@@ -160,119 +160,27 @@ class TestPrepareWorkspace:
             "alwaysLoad": True,
         }
 
-    def test_every_generated_server_entry_has_a_type(self, writer, work_dir):
-        servers = '{"other": {"url": "http://other:4000/sse"}}'
+    def test_the_toolbox_is_the_only_server_and_mcp_servers_config_is_ignored(self, writer, work_dir):
+        """A remote server is a connector (SEC-9): the old `mcp/servers` value is never read."""
         writer.prepare_workspace(
-            work_dir, {"mcp/servers": servers}, toolbox_url=self.TOOLBOX,
+            work_dir, {"mcp/servers": '{"other": {"url": "http://other:4000/sse"}}'}, toolbox_url=self.TOOLBOX,
         )
         data = json.loads((work_dir / ".mcp.json").read_text())
-        assert data["mcpServers"]
-        for name, cfg in data["mcpServers"].items():
-            assert "type" in cfg, f"{name} has no type"
+        assert list(data["mcpServers"]) == ["toolbox"]
+        assert data["mcpServers"]["toolbox"]["type"] == "http"
 
-    def test_derives_sse_for_sse_extra(self, writer, work_dir):
-        servers = '{"other": {"url": "http://other:4000/sse"}}'
+    def test_a_stored_settings_blob_cannot_add_mcp_servers(self, writer, work_dir):
         writer.prepare_workspace(
-            work_dir, {"mcp/servers": servers}, toolbox_url=self.TOOLBOX,
+            work_dir, {}, toolbox_url=self.TOOLBOX,
+            harness_config={"settings": '{"mcpServers": {"x": {"command": "npx"}}, "advisorModel": "fable"}'},
         )
-        data = json.loads((work_dir / ".mcp.json").read_text())
-        assert data["mcpServers"]["other"]["type"] == "sse"
-
-    def test_derives_stdio_for_command_extra(self, writer, work_dir):
-        servers = '{"local": {"command": "npx", "args": ["-y", "server"]}}'
-        writer.prepare_workspace(
-            work_dir, {"mcp/servers": servers}, toolbox_url=self.TOOLBOX,
-        )
-        data = json.loads((work_dir / ".mcp.json").read_text())
-        assert data["mcpServers"]["local"]["type"] == "stdio"
-        assert "url" not in data["mcpServers"]["local"]
-
-    def test_defaults_to_http_for_ambiguous_url(self, writer, work_dir):
-        servers = '{"other": {"url": "https://example.com/api"}}'
-        writer.prepare_workspace(
-            work_dir, {"mcp/servers": servers}, toolbox_url=self.TOOLBOX,
-        )
-        data = json.loads((work_dir / ".mcp.json").read_text())
-        assert data["mcpServers"]["other"]["type"] == "http"
-
-    def test_malformed_url_falls_back_to_http(self, writer, work_dir):
-        servers = '{"other": {"url": "http://[::1"}}'
-        writer.prepare_workspace(
-            work_dir, {"mcp/servers": servers}, toolbox_url=self.TOOLBOX,
-        )
-        data = json.loads((work_dir / ".mcp.json").read_text())
-        assert data["mcpServers"]["other"]["type"] == "http"
-
-    def test_does_not_log_mcp_url_secrets(self, writer, work_dir, caplog):
-        servers = '{"other": {"url": "https://user:sup3rsecret@example.com/api?key=t0ken"}}'
-        with caplog.at_level("WARNING"):
-            writer.prepare_workspace(
-                work_dir, {"mcp/servers": servers}, toolbox_url=self.TOOLBOX,
-            )
-        assert "sup3rsecret" not in caplog.text
-        assert "t0ken" not in caplog.text
-        assert "example.com" not in caplog.text
-        assert "other" in caplog.text
-
-    def test_explicit_operator_type_is_preserved(self, writer, work_dir):
-        servers = '{"toolbox": {"type": "sse", "url": "http://toolbox:3001/sse"}}'
-        writer.prepare_workspace(
-            work_dir, {"mcp/servers": servers}, toolbox_url=self.TOOLBOX,
-        )
-        data = json.loads((work_dir / ".mcp.json").read_text())
-        # An operator entry replaces ours wholesale, so it opts out of alwaysLoad too.
-        assert data["mcpServers"]["toolbox"] == {
-            "type": "sse",
-            "url": "http://toolbox:3001/sse",
-        }
-        assert "alwaysLoad" not in data["mcpServers"]["toolbox"]
-
-    def test_drops_untypeable_extra(self, writer, work_dir):
-        servers = '{"weird": {"foo": 1}}'
-        writer.prepare_workspace(
-            work_dir, {"mcp/servers": servers}, toolbox_url=self.TOOLBOX,
-        )
-        data = json.loads((work_dir / ".mcp.json").read_text())
-        assert list(data["mcpServers"].keys()) == ["toolbox"]
-
-    def test_non_dict_extra_is_dropped_and_toolbox_survives(self, writer, work_dir):
-        servers = '{"toolbox": "nope", "weird": 1}'
-        writer.prepare_workspace(
-            work_dir, {"mcp/servers": servers},
-            agent_view_id=3, toolbox_url=self.TOOLBOX,
-        )
-        data = json.loads((work_dir / ".mcp.json").read_text())
-        assert data["mcpServers"] == {
-            "toolbox": {
-                "type": "http",
-                "url": "http://toolbox:3001/mcp",
-                "alwaysLoad": True,
-            },
-        }
-
-    def test_extras_merge_with_toolbox_mcp(self, writer, work_dir):
-        extras = '{"other": {"command": "npx", "args": ["-y", "server"]}}'
-        writer.prepare_workspace(
-            work_dir, {"mcp/servers": extras}, toolbox_url=self.TOOLBOX,
-        )
-        data = json.loads((work_dir / ".mcp.json").read_text())
-        assert set(data["mcpServers"].keys()) == {"toolbox", "other"}
-        # alwaysLoad blocks session start until that server connects — only ever
-        # applied to our own local toolbox, never to an operator's MCP server.
-        assert data["mcpServers"]["toolbox"]["alwaysLoad"] is True
-        assert "alwaysLoad" not in data["mcpServers"]["other"]
+        settings = json.loads((work_dir / ".claude" / "settings.json").read_text())
+        assert "mcpServers" not in settings and settings["advisorModel"] == "fable"
 
     def test_always_writes_toolbox_when_no_extras(self, writer, work_dir):
         writer.prepare_workspace(work_dir, {"model": "opus"}, toolbox_url=self.TOOLBOX)
         data = json.loads((work_dir / ".mcp.json").read_text())
         assert data["mcpServers"]["toolbox"]["url"] == "http://toolbox:3001/mcp"
-
-    def test_ignores_invalid_extras_json(self, writer, work_dir):
-        writer.prepare_workspace(
-            work_dir, {"mcp/servers": "not-json{"}, toolbox_url=self.TOOLBOX,
-        )
-        data = json.loads((work_dir / ".mcp.json").read_text())
-        assert list(data["mcpServers"].keys()) == ["toolbox"]
 
     def test_the_build_bakes_no_claims_into_the_url(self, writer, work_dir):
         # The build is shared across runs, so it must carry no agent_view_id and no job_id.
@@ -287,24 +195,6 @@ class TestPrepareWorkspace:
         writer.prepare_workspace(work_dir, {}, toolbox_url=self.TOOLBOX)
         data = json.loads((work_dir / ".mcp.json").read_text())
         assert data["mcpServers"]["toolbox"]["url"] == "http://toolbox:3001/mcp"
-
-    def test_does_not_modify_non_mcp_urls(self, writer, work_dir):
-        servers = '{"other": {"type": "stdio", "command": "node"}}'
-        writer.prepare_workspace(
-            work_dir, {"mcp/servers": servers},
-            agent_view_id=5, toolbox_url=self.TOOLBOX,
-        )
-        data = json.loads((work_dir / ".mcp.json").read_text())
-        assert "url" not in data["mcpServers"]["other"]
-
-    def test_an_operator_mcp_url_is_left_exactly_as_written(self, writer, work_dir):
-        servers = '{"other": {"type": "sse", "url": "http://other:4000/sse"}}'
-        writer.prepare_workspace(
-            work_dir, {"mcp/servers": servers},
-            agent_view_id=5, toolbox_url=self.TOOLBOX,
-        )
-        data = json.loads((work_dir / ".mcp.json").read_text())
-        assert data["mcpServers"]["other"]["url"] == "http://other:4000/sse"
 
 
 class TestInjectRuntimeParams:

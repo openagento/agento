@@ -4,17 +4,21 @@ import { AppShell, Burger, Group, NavLink, useComputedColorScheme, useMantineCol
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { NavLink as RouterLink, Outlet, useLocation, useNavigate } from "react-router";
-import { getUser, logout, useCan, useSession, type PanelModule } from "@agento/api";
+import { getUser, logout, useCan, useQueries, useSession, type NavIcon, type PanelModule } from "@agento/api";
 import { Button, PRODUCT_NAME, useLookup, useT, type Translate } from "@agento/ui";
 import {
-  Blocks, Bot, CircleUser, House, KeyRound, LayoutDashboard, ListChecks, LogOut, Moon, Settings, ShieldCheck, Sparkles, Sun,
-  Users, Wrench,
+  Blocks, Bot, CalendarClock, CircleUser, House, KeyRound, LayoutDashboard, LayoutGrid, ListChecks, LogOut, MessagesSquare, Moon, Package,
+  Plug, Settings, ShieldCheck, Sparkles, Sun, Users, Wrench,
 } from "lucide-react";
-import { useAvailable } from "./availability";
+import { availabilityQuery, useAvailable } from "./availability";
 
 // The NavbarSimple pattern from ui.mantine.dev (frontend/lookbook/NavbarSimple): icon links, and
 // the session actions in a footer under the links.
 const icon = (Icon: ComponentType<{ size?: number; strokeWidth?: number }>) => <Icon size={20} strokeWidth={1.5} aria-hidden />;
+
+const NAV_ICONS: Record<NavIcon, ComponentType<{ size?: number; strokeWidth?: number }>> = {
+  chat: MessagesSquare, plug: Plug, apps: LayoutGrid, calendar: CalendarClock, archive: Package,
+};
 
 export function ModuleNav({ module, onNavigate }: { module: PanelModule; onNavigate: () => void }) {
   const location = useLocation();
@@ -22,10 +26,9 @@ export function ModuleNav({ module, onNavigate }: { module: PanelModule; onNavig
   if (useAvailable(module) !== "on") return null;
   return (
     <>
-      {module.routes.filter((r) => r.nav).map((r) => (
+      {module.routes.filter((r) => r.nav && !r.group).map((r) => (
         <NavLink key={r.path} component={RouterLink} to={r.path} label={lookup(module.id, `nav.${r.path}`) ?? r.nav} onClick={onNavigate} fw={500}
-          // ponytail: one icon for every module screen; add `icon` to the route contract when a module needs its own.
-          leftSection={icon(Blocks)}
+          leftSection={icon(r.icon ? NAV_ICONS[r.icon] : Blocks)}
           active={location.pathname === r.path || location.pathname.startsWith(r.path + "/")} />
       ))}
     </>
@@ -49,11 +52,19 @@ const adminScreens = (t: Translate): [string, string, Parameters<typeof icon>[0]
 
 /** The NavbarLinksGroup pattern (frontend/lookbook/NavbarLinksGroup) as a nested Mantine NavLink.
  *  A convenience only: every /api/admin route refuses a session without its leaf (403). */
-export function AdminNav({ onNavigate }: { onNavigate: () => void }) {
+export function AdminNav({ onNavigate, modules = [] }: { onNavigate: () => void; modules?: PanelModule[] }) {
   const acl = useSession()?.acl ?? [];
   const { pathname } = useLocation();
   const t = useT("panel");
-  const items = adminScreens(t).filter(([, , , leaves]) => leaves.some((l) => acl.includes(l)));
+  const lookup = useLookup();
+  // A module's own admin screens (route.group "admin") show after the core ones, once the module's probe answers 2xx.
+  const owners = modules.filter((m) => m.routes.some((r) => r.nav && r.group === "admin"));
+  const probes = useQueries({ queries: owners.map(availabilityQuery) });
+  const own = owners.flatMap((m, i) => (probes[i]?.isSuccess
+    ? m.routes.filter((r) => r.nav && r.group === "admin").map((r): [string, string, Parameters<typeof icon>[0], string[]] =>
+      [r.path, lookup(m.id, `nav.${r.path}`) ?? r.nav!, r.icon ? NAV_ICONS[r.icon] : Blocks, []])
+    : []));
+  const items = [...adminScreens(t).filter(([, , , leaves]) => leaves.some((l) => acl.includes(l))), ...own];
   if (!items.length) return null;
   return (
     <NavLink label={t("nav.administration")} fw={500} leftSection={icon(ShieldCheck)} defaultOpened childrenOffset="md">
@@ -113,7 +124,7 @@ export function Shell({ modules }: { modules: PanelModule[] }) {
           {/* With the Dashboard leaf, Home is the Dashboard, in the Administration group. */}
           {!dashboard && navItem("/", t("nav.home"), House, location.pathname, close)}
           {modules.map((m) => <ModuleNav key={m.id} module={m} onNavigate={close} />)}
-          <AdminNav onNavigate={close} />
+          <AdminNav onNavigate={close} modules={modules} />
         </AppShell.Section>
         <AppShell.Section pt="md" style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
           {navItem("/profile", t("nav.profile"), CircleUser, location.pathname, close)}

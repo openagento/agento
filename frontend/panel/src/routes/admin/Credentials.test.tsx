@@ -74,6 +74,21 @@ describe("Credentials", () => {
     expect(await screen.findByText("Error cleared on c2.")).toBeInTheDocument();
   });
 
+  it("Enable shows only on a disabled credential and POSTs at once", async () => {
+    const api = await stubApi({
+      "/api/admin/credentials": [cred(1), cred(2, { enabled: false })],
+      "POST /api/admin/credentials/2/enable": null,
+    });
+    renderAt("/admin/credentials", <Credentials />);
+    const buttons = await screen.findAllByRole("button", { name: "Enable" });
+    expect(buttons).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Disable" })).toHaveLength(1);
+    fireEvent.click(buttons[0]);
+    await vi.waitFor(() => expect(api.calls("POST", "/api/admin/credentials/2/enable")).toHaveLength(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await screen.findByText("Credential c2 enabled.")).toBeInTheDocument();
+  });
+
   it("Disable sends nothing on cancel", async () => {
     const api = await stubApi({ "/api/admin/credentials": [cred(1)] });
     renderAt("/admin/credentials", <Credentials />);

@@ -49,12 +49,11 @@ def test_unreadable_config_is_unknown(adapter, tmp_path):
     assert detect_direct_mcp_servers(adapter, tmp_path, TOOLBOX) is None
 
 
-def test_direct_servers_match_written_config(adapter, tmp_path):
-    extras = {"other": {"url": "http://other:4000/sse"}, "tb2": {"url": "http://toolbox:3001/mcp"}}
+def test_a_rendered_workspace_is_toolbox_only(adapter, tmp_path):
     adapter.prepare_workspace(
-        tmp_path, {"mcp/servers": json.dumps(extras)}, toolbox_url=TOOLBOX,
+        tmp_path, {"mcp/servers": json.dumps({"other": {"url": "http://other:4000/sse"}})}, toolbox_url=TOOLBOX,
         harness_config={"config": '[mcp_servers.passthrough]\ncommand = "npx"\n'},
     )
     adapter.inject_runtime_params(tmp_path, job_id=None, run_id="run-1", capability_token="tok",
                                   toolbox_url=TOOLBOX)
-    assert detect_direct_mcp_servers(adapter, tmp_path, TOOLBOX) == ["other", "passthrough"]
+    assert detect_direct_mcp_servers(adapter, tmp_path, TOOLBOX) == []

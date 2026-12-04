@@ -38,6 +38,10 @@ describe('buildRegistration hands tools the verified caller logger', () => {
   it('names the service of a viewless capability, with no view part', async () => {
     const line = await lineOfOneCall(capabilityContext('internal_rest', { agent_view_id: null }));
     expect(line).toMatch(/^\[[^\]]+\] \[actor=service subject=service:test job=-\] \[t\] OK/);
-    expect(loadWorkspaceOverridesStrict).toHaveBeenCalled();
+    // The overrides are read inside the registry's snapshot: registerTools gets the loader.
+    const loadOverrides = registerTools.mock.calls.at(-1)[3];
+    const query = vi.fn();
+    expect(await loadOverrides(query)).toEqual({ overrides: {}, agentViewMeta: null });
+    expect(loadWorkspaceOverridesStrict).toHaveBeenCalledWith(null, query);
   });
 });

@@ -236,12 +236,13 @@ def _validate_private_key(field_name: str, value: str) -> None:
         ) from None
 
 
-def _gate_key_names() -> set[str]:
-    """Every tool name a manifest declares, plus every key a declared tool ``requires``."""
+def _gate_key_names(conn) -> set[str]:
+    """Every tool name a module declares (a connector tool too), plus every key a declared tool ``requires``."""
     from .bootstrap import CORE_MODULES_DIR, USER_MODULES_DIR
     from .module_discovery import scan_all_modules
+    from .tool_enablement import declared_tool_names
 
-    names = set()
+    names = declared_tool_names(conn)
     for m in scan_all_modules(CORE_MODULES_DIR, USER_MODULES_DIR):
         for tool in m.tools:
             names.update(n for n in (tool.get("name"), tool.get("requires")) if isinstance(n, str))
@@ -267,7 +268,7 @@ def _is_gate_key(conn, path: str) -> bool:
     if gate is None:
         return False
     tool, skill = gate.group(2), gate.group(4)
-    if tool is not None and tool not in _gate_key_names():
+    if tool is not None and tool not in _gate_key_names(conn):
         raise ConfigWriteError(f"no module declares tool {tool!r}", code="TOOL_UNKNOWN", params={"tool": tool})
     if skill is not None and not _skill_registered(conn, skill):
         raise ConfigWriteError(f"no skill {skill!r} is registered", code="SKILL_UNKNOWN", params={"skill": skill})

@@ -4,9 +4,77 @@ Architectural and technical decisions — *why*, not *what*. For implementation 
 
 ---
 
+## 2026-12-01 — MCP gateway, release 1 (D-MCP-GW-1)
+
+A **connector** is a remote MCP server kept by the toolbox.
+
+- **Dynamic declarations.** A module with `"dynamic_tools": true` writes `module_tool` rows at run
+  time. TBX-3 still holds: every tool is declared, in `module.json` or in a row. The dispatcher checks
+  the live row, the catalog approval and a connector gate on every call, in one snapshot, and the
+  handler uses only what the gate returned.
+- **Review through the catalog.** A first discovery counts as reviewed. A changed contract, a new
+  origin or a sync of a pending snapshot revokes the approval. A tool with an unknown label counts
+  as worst case. Tools are off until enabled (TBX).
+- **Catalog delete exception.** A row of a removed connector tool is deleted with the connector;
+  the normal catalog never deletes rows.
+- **Python never decrypts a secret.** The panel, CLI and cron write ciphertext and the header names.
+  Only the toolbox decrypts, and it calls the server. A secret echo in a reply fails the sync.
+- **Egress guard.** One guarded fetch: https, no user info, no redirect, DNS checked at connect, Agento
+  service names and metadata addresses refused. An operator allow-list opens only private ranges.
+- **No secret-echo gate (owner, 2026-12-01).** The setting `policy/secret_echo_exception_approved`
+  is removed. A connector with a credential works at once, as in other MCP clients. The echo check
+  stays: the toolbox redacts the sent value, the bearer token and their Base64 forms in a reply, and a
+  sync whose reply echoes a secret fails. The owner accepts the residual risk that a trusted server
+  echoes a secret in another encoding.
+- **A new connector is on (owner, 2026-12-01).** `create_connector` sets the master switch in the same
+  transaction as the insert, also when the first sync fails, so a fix later needs no second step. A tool
+  keeps its own switch and stays off until enabled (TBX), so the switch gives an agent no tool. A good
+  Test clears a failure but never the sync's note on skipped tools.
+- **Exact schema converter.** A schema that zod cannot enforce exactly is skipped; no schema is weakened.
+- **Direct MCP servers are removed.** Reversal of the 2026-11-24 bullet "Direct MCP servers are
+  detected per harness, not proxied" (D-TOOL-LABELS-1): the owner chose to remove them as untrusted
+  (2026-11-27). The toolbox is the only MCP server of a run. The harness proves it
+  (`direct_mcp_servers`) and a run with another server does not start. The field
+  `agent_view/mcp/servers` is gone, a data patch prints and deletes old rows, and `native_config`
+  fields refuse MCP keys. No auto-import: a stored header may hold a secret. Stdio is not supported
+  (ROADMAP: Gateway stdio).
+
+---
+
+## 2026-12-01 — A connector header value is printable ASCII (D-MCP-GW-HEADERS-1)
+
+A connector header value (public or secret) holds only bytes 0x20 to 0x7E. A tab, CR, LF, other
+control char, accent or other non-ASCII char is refused with `connector_config_invalid`, before any
+request. Why: with printable ASCII the UTF-8 bytes, the Latin-1 bytes and the bytes `fetch` sends
+are the same, so the secret echo check (SEC-1) needs no encoding guess, and a Unicode blank
+(U+00A0) is never cut or kept in a way that differs from `fetch`. Cost: a vendor token with a
+non-ASCII char is refused at sync, before any request (the row can still be saved; a later route may refuse earlier). Real API tokens are ASCII. Revisit if a vendor needs more.
+
+---
+
+## 2026-11-27 — A native tool name has no `__` (D-MCP-GW-NAMES-1)
+
+Owner, 2026-11-27 (grilling, "OK to all"): a
+connector tool is `{connector}__{normalized}`, and a `module.json` tool name must not contain
+`__`. The `__` is the one mark of a connector tool, so the master-name reservation (TBX-2) and the
+`requires` chain never guess a connector from a name prefix.
+
+- **Approved compatibility break, no transition.** A third-party manifest tool with `__` (for
+  example `a__b`), valid before, now fails `module:validate` (so `setup:upgrade` stops before any
+  DB change) and the toolbox does not register it. A transition that keeps `a__b` would make a
+  native name and a connector name share one form, which is the ambiguity S3 removes.
+- **A second break, same reason (TBX-2):** two tools of one deployment must not share an enablement
+  key. The config resolver reads `tools/<name>/is_enabled` from one ENV variable, which folds case
+  and `-` to `_`. An enabled extension that declares both `a-b` and `a_b` (or `GW` and `gw`) shared
+  one switch, so `module:validate` now refuses it, and `setup:upgrade` stops before any DB change.
+  The operator renames one of the two tools. A reserved connector name is matched by the same key.
+- **Upgrade procedure:** [docs/modules/module-json.md](docs/modules/module-json.md#tool-names).
+
+---
+
 ## 2026-12-03 — Account management (D-ACCOUNT-1 to D-ACCOUNT-5)
 
-Plan `docs/plans/2026-12-03-account-management.md`. Owner (2026-12-03) asked for: change own
+Owner (2026-12-03) asked for: change own
 password, recover by e-mail, language on a profile page, invite by e-mail, mass set role. The
 entries below are proposals from the grilling session, except D-ACCOUNT-4, which needs owner approval.
 
@@ -95,7 +163,7 @@ in the CLI), new leaf `admin.credentials.create`, a taken label is refused, prio
 
 ## 2026-11-24 — Tool labels and catalog (D-TOOL-LABELS-1)
 
-PRD `docs/plans/Agento_PRD_Etykiety_tooli.md` (owner, 2026-11-23: one shared catalog, admin
+The tool labels PRD (owner, 2026-11-23: one shared catalog, admin
 editing, reusable labels, three fixed risk labels, no `--exclude-tools`, the stub stays
 `{"ok": true}`, two red warnings for admins only). Owner, 2026-11-24: the transitional path for
 direct MCP servers now, the toolbox gateway later; `job:set-runtime --no-test` removed. An admin
@@ -146,7 +214,7 @@ stubs a group of tools.
   `availability: "conditional"` gives `"possible"`. An interactive `agento run` has no
   execution row, so it has no assessment. Warnings and labels are admin only on the server;
   labels grant and deny nothing.
-- **Direct MCP servers are detected per harness, not proxied.** An entry of the run's written
+- **Direct MCP servers are detected per harness, not proxied.** *Reversed 2026-12-01 (D-MCP-GW-1): they are removed and a run with one does not start.* An entry of the run's written
   MCP config that is not the toolbox endpoint (by URL, never by name) bypasses the toolbox: no
   capability, no `is_enabled`, no audit row, no stub. Each harness reports them through the
   optional `WorkspaceAdapter.direct_mcp_servers`, after the workspace is written; the
@@ -751,7 +819,7 @@ lock the credentail, refresh the token and then break the lease."
 
 ## 2026-10-15 — A pinned conversation is capped, and the owner list stays bounded (D-CONV-PIN-1)
 
-Plan: `docs/plans/2026-10-15-chatgpt-like-conversations.md`. The rail pins a thread to the top, the
+The rail pins a thread to the top, the
 way a chat app does. Two consequences we chose deliberately:
 
 - **The owner list stays unpaginated, and is bounded instead.** Pinned-first over one `LIMIT` lets
@@ -1738,7 +1806,7 @@ Leave TUI as fallback mechanism." Plan: `~/.claude/plans/tui-admin-screens-manti
     computed styles of each Mantine component and its `.ag-*` twin in light and dark, so a theme
     change or a Mantine upgrade the kit does not follow fails a test. Kit 1.0.0 was re-cut. The
     ui.mantine.dev patterns (MIT) are copied into `frontend/lookbook/` as a Storybook catalogue,
-    not as exported components ([plan](docs/plans/2026-10-02-mantine-look-and-lookbook.md)).
+    not as exported components.
 
 - **A released kit version is immutable.** `/_ui/<version>/` is served `immutable`, so its bytes
   can never change under a cached URL: the released copy is committed and the build fails on a

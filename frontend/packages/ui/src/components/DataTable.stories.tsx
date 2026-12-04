@@ -27,3 +27,16 @@ export const WithRows: Story = {
 export const Loading: Story = { args: { ...base, rows: undefined, loading: true } };
 export const Empty: Story = { args: { ...base, rows: [], emptyTitle: "No jobs yet" } };
 export const Failed: Story = { args: { ...base, rows: undefined, error: "The request failed.", onRetry: () => undefined } };
+
+// One long value with no space (a mail id as a job reference) stays on one line at the column's
+// max width, with an ellipsis, and the whole value as the hover title.
+const LONG = "przygotowanie-wyprzedaz-jz26::AAMkAGNhMzNkYmVmLWFmOTktNDI3NC1hNmE2LTU1NDU4NTViNWQ0ZQBGAAAAAACJhA0sLUxHTKsNN77hvv7H";
+export const LongValue: Story = {
+  args: { ...base, rows: [{ id: "1", name: LONG, state: "running" }] },
+  play: async ({ canvasElement }) => {
+    const cell = within(canvasElement).getByTitle(LONG);
+    await expect(cell.scrollWidth).toBeGreaterThan(cell.clientWidth);
+    await expect(cell.getBoundingClientRect().height).toBeLessThan(32);
+    await expect(getComputedStyle(cell).textOverflow).toBe("ellipsis");
+  },
+};

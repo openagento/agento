@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { withConnection } from './fake-pool.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -48,7 +49,7 @@ describe('registerTools: drift detection', () => {
     }
 
     const logs = [];
-    vi.doMock('../db.js', () => ({ getCronPool: () => ({ query: vi.fn().mockResolvedValue([[]]) }) }));
+    vi.doMock('../db.js', () => ({ getCronPool: () => withConnection({ query: vi.fn().mockResolvedValue([[]]) }) }));
     vi.doMock('../log.js', () => ({
       logToolboxMcp: vi.fn(),
       logToolboxRest: vi.fn((scope, level, msg) => logs.push(`${scope} ${level} ${msg}`)),

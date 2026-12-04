@@ -33,7 +33,8 @@ def _make_manifest(name, tools):
 
 @pytest.fixture(autouse=True)
 def _declared_tools():
-    with patch("agento.framework.tool_enablement.declared_tool_names", return_value={"jira_search", "slack_post", "tool_a", "tool_b", "browser", "email_send", "jira_add_comment"}):
+    with patch("agento.framework.cli.runtime._load_framework_config", return_value=({}, None, None)), \
+            patch("agento.framework.db.get_connection", return_value=MagicMock()), patch("agento.framework.tool_enablement.declared_tool_names", return_value={"jira_search", "slack_post", "tool_a", "tool_b", "browser", "email_send", "jira_add_comment"}):
         yield
 
 

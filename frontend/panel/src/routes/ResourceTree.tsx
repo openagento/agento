@@ -21,13 +21,17 @@ const CHECKBOX_INDENT = "calc(1.25rem * var(--mantine-scale) + var(--mantine-spa
 export const groupValues = (data: TreeNodeData[]): string[] => data.flatMap((n) =>
   n.children?.length ? [n.value, ...groupValues(n.children)] : []);
 
-export function ResourceTree({ toData, checked, locked, onChange, busy, renderIcon, renderInfo, emptyTitle, emptyText }: {
+/** `search` and `onSearch` together make the search the screen's own state (a screen keeps it in the URL, so a link can open
+ *  the tree already filtered). Without them the tree keeps it. */
+export function ResourceTree({ toData, checked, locked, onChange, busy, renderIcon, renderInfo, emptyTitle, emptyText, search: given, onSearch }: {
   toData: (search: string) => TreeNodeData[];
   checked: ReadonlySet<string>; locked: ReadonlySet<string>; onChange: (next: Set<string>) => void; busy: boolean;
   renderIcon?: (node: TreeNodeData) => ReactNode; renderInfo: (node: TreeNodeData, search: string) => ReactNode;
-  emptyTitle: string; emptyText: ReactNode;
+  emptyTitle: string; emptyText: ReactNode; search?: string; onSearch?: (value: string) => void;
 }) {
-  const [search, setSearch] = useState("");
+  const [typed, setTyped] = useState("");
+  const search = given ?? typed;
+  const setSearch = onSearch ?? setTyped;
   const t = useT("panel");
   const full = useMemo(() => toData(""), [toData]);
   // Tree re-initializes on every new `data`: it must be memoized.
@@ -63,7 +67,7 @@ export function ResourceTree({ toData, checked, locked, onChange, busy, renderIc
         wrapperProps={{ onClick: (e: React.MouseEvent) => e.stopPropagation() }} />
     );
     return (
-      <Group gap="xs" wrap="nowrap" align="flex-start" py={narrow ? TIGHT : undefined} {...elementProps}>
+      <Group gap="xs" wrap="nowrap" align="flex-start" py={TIGHT} {...elementProps}>
         {hasChildren && (
           <ActionIcon variant="subtle" color="gray" size="sm" aria-label={open ? t("resources.collapse", { name: label }) : t("resources.expand", { name: label })}
             aria-expanded={open} onClick={() => tree.toggleExpanded(node.value)}>

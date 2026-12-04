@@ -12,7 +12,7 @@ from typing import Protocol, runtime_checkable
 
 import pymysql
 
-from .module_loader import ModuleManifest, import_class
+from .module_loader import ModuleManifest, import_class, patch_declarations
 
 # ---------------------------------------------------------------------------
 # Contract
@@ -75,7 +75,10 @@ def get_all_pending(
     applied = get_all_applied(conn)
     pending: list[tuple[ModuleManifest, dict]] = []
     for m in manifests:
-        for p in m.data_patches.get("patches", []):
+        patches, errors = patch_declarations(m.data_patches)
+        if errors:
+            raise ValueError(f"module '{m.name}': data patches: " + "; ".join(errors))
+        for p in patches:
             fq_name = f"{m.name}/{p['name']}"
             if fq_name not in applied:
                 pending.append((m, p))

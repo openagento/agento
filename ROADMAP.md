@@ -406,33 +406,18 @@ limits. Still open:
 - The toolbox `schedule_member: SELECT` grant is unused by the tools (OP-1 does not use
   members): use it or drop it.
 
-### ⚪ Toolbox-managed MCP gateway (tool labels follow-up)
+### ✅ Toolbox-managed MCP gateway (release 1: remote servers)
 
-Today a direct MCP server (`agent_view/mcp/servers`, the `codex/config` passthrough) is called by the harness, not the toolbox: it is detected per harness, shown as
-incomplete assessment coverage, and `--stub-tools` refuses the run
-([zero-trust.md](docs/architecture/zero-trust.md#direct-mcp-servers), DECISIONS.md
-D-TOOL-LABELS-1). The owner chose "transitional now, gateway later" (2026-11-24). The gateway
-needs its own PRD and review loop. Requirements from PRD §6 (`docs/plans/Agento_PRD_Etykiety_tooli.md`):
+Shipped: the `mcp_gateway` module (connectors, [docs/modules/mcp_gateway.md](docs/modules/mcp_gateway.md)).
+The toolbox discovers the tools of a remote MCP server and serves them through its registry, every
+call goes through the dispatcher, and direct MCP servers are removed
+([zero-trust.md](docs/architecture/zero-trust.md#direct-mcp-servers-removed), DECISIONS.md D-MCP-GW-1).
 
-- explicit connections managed by the toolbox: the toolbox discovers their tools and serves them
-  through its registry, with a connection id of its own, unambiguous aliases, per-tool
-  enablement and every call through the existing dispatcher;
-- the panel gets the metadata without any credential;
-- adding a server or running discovery does not enable its tools;
-- an external declaration cannot give itself a built-in label;
-- an inventory of the config forms and transports of every supported harness, and a migration
-  path for each connection type; after a migration, remove the parallel direct config of the
-  same source; a type that cannot migrate is a gap to settle before the release;
-- a release test: catalog, warnings and stubbing of an external tool through a managed
-  connection.
+### ⚪ Gateway stdio
 
-Requirements from the plan review (round 1):
-
-- one upstream MCP client per session;
-- secret headers bound to the upstream origin;
-- module-owned declarations (MOD-1);
-- a schema converter from the upstream JSON schema to the registry's argument check;
-- an operator path for discovery.
+A connector is a remote server only. A stdio server (a local command) is not supported, and the old
+direct stdio entry is gone. Open work: where the process runs (never in the agent container), how its
+environment and secrets are held in the toolbox, and a limit on its resources. It needs its own plan.
 
 ### ⚪ Tool labels — compatibility removal
 

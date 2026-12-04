@@ -43,17 +43,23 @@ const STUB_IN_TEST = 'stub-in-test';
  * consider, or a `stub-in-test` default that appeared after resolution, is refused. A legacy
  * `{stub, real}` policy (minted before v2) keeps the old rule. `is_stubbed` is the Python twin.
  */
-export function stubDecision(test, toolName, registry) {
+export function stubDecision(test, toolName, registry, live = null) {
   if (test === null || test === undefined) return 'run';
   const has = (list, value) => (list ?? []).includes(value);
   const stubInTestDefault = registry.defaultLabels(toolName).has(STUB_IN_TEST);
+  const dynamic = registry.dynamic?.has(toolName) === true;
   if (!isV2Policy(test)) {
-    return has(test.stub, toolName) || (stubInTestDefault && !has(test.real, toolName)) ? 'stub' : 'run';
+    const stubbed = has(test.stub, toolName) || (stubInTestDefault && !has(test.real, toolName));
+    // A legacy policy cannot name a declaration: a dynamic tool never runs under it (SEC-9).
+    return stubbed ? 'stub' : (dynamic ? 'refuse' : 'run');
   }
   const id = `${registry.tools.get(toolName)?.module}/${toolName}`;
   if (!has(test.known, id)) return 'refuse';
   if (has(test.stub, toolName)) return 'stub';
   if (stubInTestDefault && !has(test.real, toolName) && !has(test.unstub, id)) return 'refuse';
+  // A dynamic tool runs only against the declaration the policy resolved: `<module>/<tool>@<id>:<hash>`
+  // (SEC-9, as `is_stubbed` in framework/test_run.py). A new id or a new hash is refused.
+  if (dynamic && !(live && has(test.bound, `${id}@${live.id}:${live.contract_hash}`))) return 'refuse';
   return 'run';
 }
 
@@ -98,6 +104,8 @@ function argumentSchema(schema) {
   if (schema instanceof z.ZodType) return schema;
   return z.object(schema ?? {}).strict();
 }
+
+const REASON_TOKEN = /^[a-z][a-z0-9_]{1,63}$/;
 
 function failure(code, message) {
   return { ok: false, error: { code, message } };
@@ -144,8 +152,26 @@ async function authorizeAndRun(authContext, toolName, args, deps) {
     return failure('unauthorized', `tool ${toolName} is not permitted for this user`);
   }
 
+  // A dynamic tool (a `module_tool` row): the live declaration, the catalog approval and the owning module's
+  // own gate are checked on EVERY call, in one snapshot, before anything of the tool runs (plan §1). A
+  // refusal, a failed read or a missing check is `unavailable` (SEC-9).
+  let live = null;
+  let gate = null;
+  const declared = registry.dynamic?.get(toolName);
+  if (declared) {
+    let checked;
+    try {
+      checked = await deps.checkDynamic?.(declared, registry);
+    } catch (err) {
+      log('dispatch', 'ERROR', `dynamic check of ${toolName} failed: ${errorCategory(err)}`);
+    }
+    if (!checked?.ok) return failure('unavailable', `tool ${toolName} is unavailable`);
+    live = checked.live;
+    gate = checked.gate;
+  }
+
   // Omitted arguments (MCP) mean {}; an explicit null is not an arguments object.
-  const parsed = argumentSchema(entry.schema).safeParse(args === undefined ? {} : args);
+  const parsed = (entry.argumentSchema ?? argumentSchema(entry.schema)).safeParse(args === undefined ? {} : args);
   if (!parsed.success) {
     // Zod's message names the problem (e.g. an unrecognized key) — echoed to the caller only.
     const where = parsed.error.issues.map(i => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
@@ -154,20 +180,27 @@ async function authorizeAndRun(authContext, toolName, args, deps) {
 
   const test = derived.test ?? null;
   if (test !== null && !validPolicy(test)) return failure('denied', 'invalid test policy');
-  const decision = stubDecision(test, toolName, registry);
+  const decision = stubDecision(test, toolName, registry, live);
   if (decision === 'refuse') return failure('denied', `test policy does not cover ${toolName}; start a new run`);
   if (decision === 'stub') return { ok: true, result: STUB_RESULT, stubbed: true };
 
   let result;
   try {
-    result = await entry.handler(parsed.data, extra);
+    // `dynamicGate` is what the owning module's gate returned for this call, never an argument of the caller.
+    result = await entry.handler(parsed.data, declared ? { ...extra, dynamicGate: gate } : extra);
   } catch (err) {
     if (isScopeFailure(err)) return failure('unavailable', 'scope resolution unavailable');
     // A thrown message can quote an upstream response body; the caller gets a fixed text.
     log('dispatch', 'ERROR', `tool ${toolName} threw: ${errorCategory(err)}`);
     return failure('tool_error', 'tool failed');
   }
-  if (result?.isError) return { ...failure('tool_error', 'tool reported an error'), result };
+  if (result?.isError) {
+    const failed = failure('tool_error', 'tool reported an error');
+    // `reason`: a fixed token that a toolbox module sets (never text from an upstream server, whose
+    // result is rebuilt without it), so an invoke caller learns why with no upstream text.
+    if (typeof result.reason === 'string' && REASON_TOKEN.test(result.reason)) failed.error.reason = result.reason;
+    return { ...failed, result };
+  }
   return { ok: true, result };
 }
 

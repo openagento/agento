@@ -5,6 +5,8 @@ export {
 } from "./i18n";
 export { dateTimeFormat, numberFormat, relativeTimeFormat, timeZones } from "./intl";
 export { Button, type ButtonVariant } from "./components/Button";
+export { notify } from "./components/Notify";
+export { BusyLine, SuccessMark, TaskDialog } from "./components/Outcome";
 export { jobTone, StatusBadge, useJobStatusText, type BadgeTone } from "./components/StatusBadge";
 export { Card } from "./components/Card";
 export { JobStatusCard, type JobState } from "./components/JobStatusCard";
@@ -23,7 +25,7 @@ export {
 export {
   APP_ICON_NAMES, AppIcon, AppTile, IconPicker, TileGrid, ViewToggle, type TileMode,
 } from "./components/Tiles";
-export { DataTable, type Column, type Sort } from "./components/DataTable";
+export { Clip, DataTable, type Column, type Sort } from "./components/DataTable";
 export { lastPage, MAX_PAGE, Pager, SEARCH_DEBOUNCE_MS, useGridParams } from "./components/Grid";
 export { AppLink } from "./components/Link";
 export { RowMenu, type RowAction, type RowDetail } from "./components/RowMenu";

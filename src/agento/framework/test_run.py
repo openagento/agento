@@ -28,6 +28,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from .config_resolver import read_config_defaults
+from .declared_tools import DynamicTool, ReservedTool, declared_tools
 from .module_loader import ModuleManifest
 from .tool_catalog import MAX_LABELS, SOURCE_PREFIX, STUB_IN_TEST, default_labels, is_in_tree
 
@@ -83,8 +84,10 @@ def require_test_mode() -> None:
         raise ValueError(_TEST_MODE_OFF)
 
 
-def parse_test_config(text: str | None) -> dict:
-    """Validate the ``--test`` JSON and return it as ``{stub, real}``; ``None`` is ``{}``."""
+def parse_test_config(text: str | None, conn=None) -> dict:
+    """Validate the ``--test`` JSON and return it as ``{stub, real}``; ``None`` is ``{}``.
+
+    With ``conn``, a tool that a ``module_tool`` row declares is a known name."""
     from .tool_enablement import declared_tool_names
 
     if not is_test_mode_enabled():
@@ -111,7 +114,7 @@ def parse_test_config(text: str | None) -> dict:
     both = sorted(set(lists["stub"]) & set(lists["real"]))
     if both:
         raise InvalidTestConfig(f"--test names tools in both 'stub' and 'real': {', '.join(both)}")
-    undeclared = sorted((set(lists["stub"]) | set(lists["real"])) - declared_tool_names())
+    undeclared = sorted((set(lists["stub"]) | set(lists["real"])) - declared_tool_names(conn))
     if undeclared:
         raise InvalidTestConfig(f"--test names tools no module declares: {', '.join(undeclared)}")
     return lists
@@ -127,9 +130,12 @@ def _is_v2(value: dict) -> bool:
 
 
 def _v2_problem(value: dict) -> str | None:
-    if set(value) != {"v", *_V2_BOUNDS} or value["v"] != POLICY_VERSION:
+    # `bound` is optional (a policy resolved before dynamic tools has none), as in capability.js.
+    if not {"v", *_V2_BOUNDS} <= set(value) <= {"v", *_V2_BOUNDS, "bound"} or value["v"] != POLICY_VERSION:
         return "not a v2 policy"
     bad = [key for key, bound in _V2_BOUNDS.items() if not _is_string_list(value[key], bound)]
+    if "bound" in value and not _is_string_list(value["bound"], MAX_KNOWN):
+        return "'bound' is not a bounded list of strings"
     if bad:
         return f"'{bad[0]}' is not a bounded list of strings"
     if set(value["stub"]) & set(value["real"]):
@@ -191,6 +197,15 @@ def load_test_config(value) -> dict | InvalidPolicy | None:
         return InvalidPolicy(str(exc))
 
 
+def bound_entry(manifest: ModuleManifest, tool: DynamicTool) -> str:
+    """``<module>/<tool>@<module_tool.id>:<contract_hash>``: the declaration a dynamic tool resolved to.
+
+    A frozen policy lets a dynamic tool run (``real``, ``unstub``) only while the live row is this
+    one: a connector deleted and created again, or a changed definition, never inherits it (SEC-9).
+    """
+    return f"{manifest.name}/{tool['name']}@{tool['module_tool_id']}:{tool['contract_hash']}"
+
+
 def tool_key(manifest: ModuleManifest, tool_name: str) -> ToolKey:
     return f"{SOURCE_PREFIX}{manifest.name}", tool_name
 
@@ -237,39 +252,58 @@ def load_label_snapshot(conn, ids: Sequence[ToolKey]) -> LabelSnapshot:
     return snapshot
 
 
-_DEFAULTS_SLOT: list[tuple[int, list[ModuleManifest], dict[str, frozenset[str]]]] = []
+@dataclass
+class _NativeDefaults:
+    generation: int | None
+    key: list  # the manifests' (name, path) and their native tool objects, compared by identity
+    config_defaults: dict
+    defaults: dict[str, frozenset[str]]
+
+
+_DEFAULTS_SLOT: list[_NativeDefaults] = []
 
 
 def default_labels_by_tool(manifests: Iterable[ModuleManifest]) -> dict[str, frozenset[str]]:
     """``{<module>/<tool>: manifest default labels}``, the labels the toolbox registry holds.
 
-    Kept once per ``bootstrap()`` for the same manifest objects (one slot, SCL-1): a claim
-    reads it, and the config.json defaults freeze with the manifests until the next
-    bootstrap, as ``modules_changed_since_bootstrap`` reports. Callers treat it as read-only.
+    The native part is kept once per ``bootstrap()`` for the same tool objects (one slot,
+    SCL-1): a claim reads it, and the config.json defaults freeze with the manifests until the
+    next bootstrap, as ``modules_changed_since_bootstrap`` reports. The tools that
+    ``declared_tools`` builds per claim (a row) are added on every call,
+    so a merged manifest does not miss the slot. Callers treat it as read-only.
     """
     from .bootstrap import bootstrapped_at
 
     manifests = list(manifests)
+    per_claim = [(m, t) for m in manifests for t in m.tools if isinstance(t, DynamicTool)]
+    # A reserved tool is keyed by its manifest object: a reservation change keeps the snapshot (CODE-5).
+    native = [(m, t.source if isinstance(t, ReservedTool) else t) for m in manifests for t in m.tools
+              if isinstance(t, dict) and isinstance(t.get("name"), str) and not isinstance(t, DynamicTool)]
     generation = bootstrapped_at()
-    if _DEFAULTS_SLOT and _is_same_bootstrap(_DEFAULTS_SLOT[0], generation, manifests):
-        return _DEFAULTS_SLOT[0][2]
-    config_defaults: dict = {}
-    for m in manifests:
-        config_defaults.update(read_config_defaults(m.path))
-    defaults = {
-        tool_id(tool_key(m, t["name"])): default_labels(t, config_defaults, in_tree=is_in_tree(m))
-        for m in manifests for t in m.tools
-        if isinstance(t, dict) and isinstance(t.get("name"), str)
-    }
-    if generation is not None:
-        _DEFAULTS_SLOT[:] = [(generation, manifests, defaults)]
-    return defaults
+    key = [*((m.name, m.path) for m in manifests), *(t for _, t in native)]
+    slot = _DEFAULTS_SLOT[0] if _DEFAULTS_SLOT else None
+    if slot is None or slot.generation != generation or not _same(slot.key, key):
+        config_defaults: dict = {}
+        for m in manifests:
+            config_defaults.update(read_config_defaults(m.path))
+        slot = _NativeDefaults(generation, key, config_defaults, {
+            tool_id(tool_key(m, t["name"])): default_labels(t, config_defaults, in_tree=is_in_tree(m))
+            for m, t in native
+        })
+        if generation is not None:
+            _DEFAULTS_SLOT[:] = [slot]
+    if not per_claim:
+        return slot.defaults
+    return {**slot.defaults, **{
+        tool_id(tool_key(m, t["name"])): default_labels(t, slot.config_defaults, in_tree=is_in_tree(m))
+        for m, t in per_claim
+    }}
 
 
-def _is_same_bootstrap(slot: tuple, generation: int | None, manifests: list[ModuleManifest]) -> bool:
-    cached_generation, cached_manifests, _ = slot
-    return (cached_generation == generation and len(cached_manifests) == len(manifests)
-            and all(a is b for a, b in zip(cached_manifests, manifests, strict=True)))
+def _same(cached: list, key: list) -> bool:
+    """Equal names and paths, and the very same native tool objects."""
+    return len(cached) == len(key) and all(
+        a == b if isinstance(a, tuple) else a is b for a, b in zip(cached, key, strict=True))
 
 
 def effective_labels(manifests: Iterable[ModuleManifest], snapshot: LabelSnapshot, *,
@@ -300,10 +334,13 @@ def resolve_test_policy(config: dict, snapshot: LabelSnapshot, manifests: Iterab
     unknown = [label for label in wanted if label not in snapshot.labels]
     if unknown:
         raise InvalidTestConfig(f"--stub-tools names an unknown label: {', '.join(unknown)}")
-    real = set(config.get("real", ()))
-    stub = set(config.get("stub", ()))
-    unstub = set()
     labels = effective_labels(manifests, snapshot)
+    # A queued policy may name a tool retired since `job:set-runtime` saved it. It is no tool of this
+    # run, so it does not count against MAX_STUBBED (SCL-1).
+    declared = {tid.partition("/")[2] for tid in labels}
+    real = set(config.get("real", ())) & declared
+    stub = set(config.get("stub", ())) & declared
+    unstub = set()
     removed_defaults = snapshot.removes.get(STUB_IN_TEST, set())
     for tid, tool_labels in labels.items():
         name = tid.partition("/")[2]
@@ -320,10 +357,14 @@ def resolve_test_policy(config: dict, snapshot: LabelSnapshot, manifests: Iterab
         raise InvalidTestConfig(f"the test policy stubs more than {MAX_STUBBED} tools")
     if len(labels) > MAX_KNOWN:
         raise InvalidTestConfig(f"the test policy covers more than {MAX_KNOWN} tools")
-    return require_resolved_policy({
+    policy = {
         "v": POLICY_VERSION, "stub": sorted(stub), "real": sorted(real), "stub_labels": wanted,
         "unstub": sorted(unstub), "known": sorted(labels),
-    })
+    }
+    bound = sorted(bound_entry(m, t) for m in manifests for t in m.tools if isinstance(t, DynamicTool))
+    if bound:
+        policy["bound"] = bound
+    return require_resolved_policy(policy)
 
 
 def resolve_run_policy(conn, config: dict, *, stub_labels: Sequence[str] = (),
@@ -333,27 +374,33 @@ def resolve_run_policy(conn, config: dict, *, stub_labels: Sequence[str] = (),
         from .bootstrap import get_manifests
 
         manifests = get_manifests()
-    manifests = list(manifests)
+    manifests = declared_tools(conn, manifests)
     snapshot = load_label_snapshot(conn, manifest_tool_keys(manifests))
     return resolve_test_policy(config, snapshot, manifests, stub_labels=stub_labels)
 
 
-def is_stubbed(policy: dict | None, tool_id_: str, default_labels_: frozenset[str]) -> bool | None:
+def is_stubbed(policy: dict | None, tool_id_: str, default_labels_: frozenset[str], *,
+               dynamic: str | None = None, is_dynamic: bool = False) -> bool | None:
     """The dispatcher's decision (``stubDecision`` in toolbox/dispatcher.js) for one tool.
 
     ``True`` stub, ``False`` run, ``None`` refuse. ``default_labels_`` are the manifest
-    defaults the toolbox registry holds, never the admin overrides.
+    defaults the toolbox registry holds, never the admin overrides. For a dynamic tool
+    (``is_dynamic``), ``dynamic`` is its LIVE ``<module>/<tool>@<id>:<hash>``: a run is allowed
+    only if the policy is bound to exactly that declaration, else the answer is refuse.
     """
     if policy is None:
         return False
     name = tool_id_.partition("/")[2]
     stub_in_test_default = STUB_IN_TEST in default_labels_
     if not _is_v2(policy):
-        return name in policy.get("stub", ()) or (stub_in_test_default and name not in policy.get("real", ()))
+        stubbed = name in policy.get("stub", ()) or (stub_in_test_default and name not in policy.get("real", ()))
+        return None if is_dynamic and not stubbed else stubbed
     if tool_id_ not in policy["known"]:
         return None
     if name in policy["stub"]:
         return True
     if stub_in_test_default and name not in policy["real"] and tool_id_ not in policy["unstub"]:
+        return None
+    if is_dynamic and (dynamic is None or dynamic not in policy.get("bound", ())):
         return None
     return False

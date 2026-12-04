@@ -384,6 +384,7 @@ the CSRF controls above. A scope is `?scope=default|workspace|agent_view&scope_i
 | POST | `/api/admin/credentials/<id>/clear-error` | `admin.credentials.edit` | 204 |
 | POST | `/api/admin/credentials/<id>/priority` | `admin.credentials.edit` | `{priority}`, an integer 0–1000; 204; 404 no credential; 400 `CREDENTIAL_PRIORITY_INVALID` |
 | POST | `/api/admin/credentials/<id>/disable` | `admin.credentials.edit` | 204 (the same as `credential:deregister`) |
+| POST | `/api/admin/credentials/<id>/enable` | `admin.credentials.edit` | 204 (undoes disable; the health state stays; no CLI twin yet) |
 | POST | `/api/admin/credentials/<id>/login` | `admin.credentials.edit` | 201 `{id}`; 404 no credential; 400 the scope declares no `interactive_oauth` mode (a harness without `start_web_login` gets 201, then `failed: unsupported`); 409 disabled, not `oauth`, or a login already active |
 | GET | `/api/admin/credential-logins/<id>` | `admin.credentials.edit` or `create` | `{status, verify_url, user_code, needs_code, error_code, expires_at, credential_id, conflict_label, is_new}`; 404 no login, or another user's login without `edit` |
 | POST | `/api/admin/credential-logins/<id>/code` | `admin.credentials.edit` or `create` | `{code}`, 1–300 printable ASCII characters, no space; 204; 400 a bad code; 409 not `waiting`, no code expected, or a code already sent |
@@ -433,15 +434,11 @@ assessment, frozen at its job claim (`framework/tool_risk.py`) and stored on `ex
 - Input: the view's tools after the toolbox gate (`is_enabled` and `requires`) with their
   effective labels, minus the tools the run's test policy stubs or refuses. `trifecta` is `true`
   when these tools cover the three risk labels, also when coverage is incomplete.
-- Two writes. At the execution mint `direct` is `"pending"` and `coverage` is `"incomplete"`
-  (or `"error"`). After the workspace is written, the harness reports its direct MCP servers
-  ([harness-contract.md](harness-contract.md#direct-mcp-servers-optional)) and one UPDATE sets
-  `direct: "recorded"`, `uncovered` and `coverage`: `"error"` when `tool_coverage` is `"error"`;
-  else `"incomplete"` when `tool_coverage` is `"incomplete"` or a direct server exists; else
-  `"complete"`. When the harness cannot report its servers, the record is `direct: "recorded"`,
-  `uncovered: []`, `coverage: "incomplete"`. A failed second write leaves `"pending"`, which the
-  panel shows as incomplete. Later label edits change neither write.
-- Lists are bounded: 50 names per category, 20 in `uncovered`, then `"…+N"`.
+- One write, at the execution mint. `direct` is `"recorded"`, `uncovered` is `[]` and `coverage` equals
+  `tool_coverage`: a run with a direct MCP server does not start
+  ([zero-trust.md](zero-trust.md#direct-mcp-servers-removed)). Older rows keep `"pending"` and a
+  non-empty `uncovered`, and the panel still shows them.
+- Lists are bounded: 50 names per category, then `"…+N"`.
 - An assessment error never blocks the run: it is recorded as `trifecta: false`,
   `tool_coverage` and `coverage` `"error"`, and empty lists (`snapshot_too_large` when the label
   snapshot passed its row cap).
@@ -460,8 +457,7 @@ Limits:
   bootstrap, `tool_coverage` is `"incomplete"` with `modules_changed`.
 - The assessment is per job claim. An interactive `agento run` (prepare-run) has no execution
   row, so it has no assessment. Without the `conversation` module nothing stores it.
-- A direct MCP server is not assessed: its tools are unknown. The run shows its name in
-  `uncovered` ([zero-trust.md](zero-trust.md#direct-mcp-servers)).
+- A connector tool is a normal tool: it has labels and is assessed like any other.
 
 **Artifacts.** The artifact admin API is `/api/versioned_artifacts/...` (leaves
 `versioned_artifacts`, `versioned_artifacts.publish`, `versioned_artifacts.delete`): list, history, make

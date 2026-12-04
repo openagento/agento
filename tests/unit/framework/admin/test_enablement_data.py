@@ -14,6 +14,7 @@ from agento.framework.admin.data import (
 from agento.framework.admin.screens._enablement import prompt_label
 from agento.framework.admin.screens.skills import SkillsScreen
 from agento.framework.admin.screens.tools import ToolsScreen
+from agento.framework.tool_enablement import RequiresMap
 
 
 def _real_core_manifests():
@@ -81,10 +82,11 @@ class TestScanToolsByToolset:
         d = dict(groups)
         # toolsets sorted; "BI Warehouse" (capital B) sorts before "erp"
         assert [ts for ts, _ in groups] == ["BI Warehouse", "erp"]
-        # cross-module tools merged under the shared toolset, names sorted
-        assert d["BI Warehouse"] == ["mssql_bi_sales", "mssql_bi_stock", "mssql_nav_erp"]
+        # cross-module tools merged under the shared toolset, names sorted, each with its own source
+        assert d["BI Warehouse"] == [("mssql_bi_sales", "module:bi"), ("mssql_bi_stock", "module:bi"),
+                                     ("mssql_nav_erp", "module:erp")]
         # fallback to module name when toolset omitted
-        assert d["erp"] == ["mysql_wms"]
+        assert d["erp"] == [("mysql_wms", "module:erp")]
 
 
 class TestGetToolStates:
@@ -97,7 +99,7 @@ class TestGetToolStates:
         conn, _ = _mock_conn()
         with patch(
             "agento.framework.admin.data._scan_tools_by_toolset",
-            return_value=[("Jira", ["jira_create", "jira_search"])],
+            return_value=[("Jira", [("jira_create", "module:jira"), ("jira_search", "module:jira")])],
         ), patch(
             "agento.framework.scoped_config.build_scoped_overrides", return_value=merged
         ), patch(
@@ -124,9 +126,10 @@ class TestGetToolStates:
         conn, _ = _mock_conn()
         with patch(
             "agento.framework.admin.data._scan_tools_by_toolset",
-            return_value=[("Jira", ["jira_search", "jira_create"])],
+            return_value=[("Jira", [("jira_search", "module:jira"), ("jira_create", "module:jira")])],
         ), patch(
-            "agento.framework.tool_enablement.scan_tool_requires", return_value={"jira_create": "jira_search"},
+            "agento.framework.tool_enablement.scan_tool_requires",
+            return_value=RequiresMap({"jira_create": "jira_search", "jira_search": None}),
         ), patch(
             "agento.framework.scoped_config.build_scoped_overrides", return_value={}
         ), patch(
@@ -143,6 +146,27 @@ class TestGetToolStates:
                                                "reviewed": True, "revision": 3}
         assert full["jira_create"].catalog is None
 
+    def test_the_catalog_row_is_joined_by_source_and_name(self):
+        """BUG: a reserved native tool and a connector master share a name. The connector's later
+        catalog row must not supply the native tool's catalog id, labels or review state."""
+        from agento.framework.tool_catalog import CatalogTool
+
+        def row(id_, source):
+            return CatalogTool(id=id_, source=source, tool_name="gw", alias="gw", toolset=None, description=None,
+                               requires=None, labels=frozenset(), reviewed=id_ == 1, contract_hash="c",
+                               revision=0, present=True)
+
+        conn, _ = _mock_conn()
+        with patch(
+            "agento.framework.admin.data._scan_tools_by_toolset", return_value=[("core", [("gw", "module:core")])],
+        ), patch(
+            "agento.framework.tool_enablement.scan_tool_requires", return_value=RequiresMap({"gw": "gw"}),
+        ), patch("agento.framework.scoped_config.build_scoped_overrides", return_value={}), patch(
+            "agento.framework.scoped_config.load_scoped_db_overrides", return_value={}
+        ), patch("agento.framework.tool_catalog.load_catalog", return_value=[row(1, "module:core"), row(2, "module:gw")]):
+            [item] = get_tool_states(conn, with_catalog=True)[0][1]
+        assert (item.name, item.catalog["id"], item.catalog["source"]) == ("gw", 1, "module:core")
+
     def test_agent_view_scope_includes_workspace_tier(self):
         conn, cursor = _mock_conn()
         cursor.fetchone.return_value = {"workspace_id": 7}
@@ -155,7 +179,7 @@ class TestGetToolStates:
 
         with patch(
             "agento.framework.admin.data._scan_tools_by_toolset",
-            return_value=[("core", ["browser"])],
+            return_value=[("core", [("browser", "module:core")])],
         ), patch(
             "agento.framework.scoped_config.build_scoped_overrides", side_effect=_fake_build
         ), patch(
@@ -171,7 +195,7 @@ class TestGetToolStates:
         conn, _ = _mock_conn()
         with patch(
             "agento.framework.admin.data._scan_tools_by_toolset",
-            return_value=[("demo", ["demo_no_default"])],
+            return_value=[("demo", [("demo_no_default", "module:demo")])],
         ), patch(
             "agento.framework.scoped_config.build_scoped_overrides", return_value={}
         ), patch(
@@ -194,7 +218,7 @@ class TestGetToolStates:
         conn, _ = _mock_conn()
         with patch(
             "agento.framework.admin.data._scan_tools_by_toolset",
-            return_value=[("browser", ["browser"])],
+            return_value=[("browser", [("browser", "module:browser")])],
         ), patch(
             "agento.framework.scoped_config.build_scoped_overrides", return_value={}
         ), patch(

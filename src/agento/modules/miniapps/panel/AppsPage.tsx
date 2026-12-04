@@ -7,7 +7,7 @@ import {
   type Failure,
 } from "@agento/api";
 import {
-  AppIcon, AppLink, AppTile, ConfirmDialog, DataTable, DeleteAction, EmptyState, EndAction, ErrorState, LoadingState,
+  Clip, AppIcon, AppLink, AppTile, ConfirmDialog, DataTable, DeleteAction, EmptyState, EndAction, ErrorState, LoadingState,
   OpenMenuAction, PageHeader, SectionHeader, SettingsAction, StatusBadge, TileGrid, Timestamp, ViewToggle, type Column,
   type TileMode, useT,
 } from "@agento/ui";
@@ -96,7 +96,7 @@ export default function AppsPage() {
     ) },
   ];
   const launchColumns: Column<Launch>[] = [
-    { id: "code", header: t("apps.column.app"), cell: (l) => <code>{l.artifact_code}</code>, sortValue: (l) => l.artifact_code },
+    { id: "code", header: t("apps.column.app"), cell: (l) => <Clip text={l.artifact_code}><code>{l.artifact_code}</code></Clip>, sortValue: (l) => l.artifact_code },
     { id: "expires", header: t("apps.launches.column.expires"), cell: (l) => <Timestamp value={l.expires_at} />, sortValue: (l) => l.expires_at },
     { id: "end", header: t("apps.column.actions"),
       cell: (l) => <EndAction onClick={() => endLaunch(l.launch_id).catch((e: unknown) => setFailure({ error: e, fallbackKey: "launch.end_failed" }))} /> },

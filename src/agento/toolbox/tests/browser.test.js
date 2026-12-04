@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 // The framework injects the shared toolbox helpers through the registration context
 // (config-loader.js TOOLBOX_HELPERS); a module cannot import framework code by path.
@@ -287,6 +288,30 @@ describe('browser tools', () => {
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain('failed permanently after 5');
       expect(result.content[0].text).toContain('Chromium SIGSEGV');
+    });
+  });
+
+  describe('passthrough schema compatibility (CODE-5)', () => {
+    it('still accepts a nested input that ignores nested bounds and extra keys', async () => {
+      setupMocks();
+      const { register } = await import('../../modules/core/toolbox/browser.js');
+      const upstream = [{
+        name: 'browser_nested', description: 'n',
+        inputSchema: {
+          type: 'object',
+          properties: { opts: { type: 'object', properties: { n: { type: 'integer', minimum: 5 } }, required: ['n'] } },
+          required: ['opts'],
+        },
+      }];
+      const server = { tool: vi.fn() };
+      register(server, {
+        log: () => {}, playwright: { getClient: () => mockClient, getTools: () => upstream },
+        moduleConfigs: { core: { allowed_domains: 'example.com' } },
+        isToolEnabled: () => true, artifactsDir: '/workspace/tmp',
+      });
+      const call = server.tool.mock.calls.find((c) => c[0] === 'browser_nested');
+      const schema = z.object(call[2]);
+      expect(schema.safeParse({ opts: { n: 1, extra: true } }).success).toBe(true);
     });
   });
 

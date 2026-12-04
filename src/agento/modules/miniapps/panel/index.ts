@@ -7,7 +7,7 @@ const miniapps: PanelModule = {
   id: "miniapps",
   availability: { probe: "/api/miniapps/apps" },
   routes: [
-    { path: "/apps", nav: "Apps", load: () => import("./AppsPage.tsx") },
+    { path: "/apps", nav: "Apps", icon: "apps", load: () => import("./AppsPage.tsx") },
     { path: "/apps/:code", load: () => import("./AppSettingsPage.tsx") },
   ],
 };

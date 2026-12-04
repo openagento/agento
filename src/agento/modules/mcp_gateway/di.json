@@ -1,0 +1,26 @@
+{
+  "dynamic_tool_gates": [{"class": "src.gate.ConnectorGate"}],
+  "commands": [
+    {"name": "connector:add", "class": "src.commands.ConnectorAddCommand"},
+    {"name": "connector:list", "class": "src.commands.ConnectorListCommand"},
+    {"name": "connector:update", "class": "src.commands.ConnectorUpdateCommand"},
+    {"name": "connector:delete", "class": "src.commands.ConnectorDeleteCommand"},
+    {"name": "connector:test", "class": "src.commands.ConnectorTestCommand"},
+    {"name": "connector:sync", "class": "src.commands.ConnectorSyncCommand"},
+    {"name": "connector:enable", "class": "src.commands.ConnectorEnableCommand"},
+    {"name": "connector:disable", "class": "src.commands.ConnectorDisableCommand"}
+  ],
+  "routes": [
+    {"method": "GET", "path": "/api/mcp_gateway/connectors", "handler": "src.routes.list_connectors", "acl": "mcp_gateway"},
+    {"method": "POST", "path": "/api/mcp_gateway/connectors", "handler": "src.routes.create", "json_body": true, "acl": "mcp_gateway"},
+    {"method": "GET", "path": "/api/mcp_gateway/connectors/(?P<id>[0-9]{1,10})", "handler": "src.routes.get", "acl": "mcp_gateway"},
+    {"method": "PATCH", "path": "/api/mcp_gateway/connectors/(?P<id>[0-9]{1,10})", "handler": "src.routes.update", "json_body": true, "acl": "mcp_gateway"},
+    {"method": "DELETE", "path": "/api/mcp_gateway/connectors/(?P<id>[0-9]{1,10})", "handler": "src.routes.delete", "acl": "mcp_gateway"},
+    {"method": "PUT", "path": "/api/mcp_gateway/connectors/(?P<id>[0-9]{1,10})/secrets", "handler": "src.routes.put_secrets", "json_body": true, "acl": "mcp_gateway"},
+    {"method": "POST", "path": "/api/mcp_gateway/connectors/(?P<id>[0-9]{1,10})/test", "handler": "src.routes.test", "acl": "mcp_gateway"},
+    {"method": "POST", "path": "/api/mcp_gateway/connectors/(?P<id>[0-9]{1,10})/sync", "handler": "src.routes.sync", "acl": "mcp_gateway"},
+    {"method": "POST", "path": "/api/mcp_gateway/connectors/by/(?P<identifier>[a-z0-9_]{2,16})/sync", "handler": "src.routes.sync_by_identifier", "acl": "mcp_gateway"},
+    {"method": "POST", "path": "/api/mcp_gateway/connectors/(?P<id>[0-9]{1,10})/enable", "handler": "src.routes.enable", "acl": "mcp_gateway"},
+    {"method": "POST", "path": "/api/mcp_gateway/connectors/(?P<id>[0-9]{1,10})/disable", "handler": "src.routes.disable", "acl": "mcp_gateway"}
+  ]
+}

@@ -31,7 +31,7 @@ const TRANSLATIONS = CATALOGS.filter((c) => c.tag !== SOURCE);
 const texts = (m: Message) => (typeof m === "string" ? [m] : Object.values(m));
 const holes = (m: Message) => [...new Set(texts(m).flatMap((text) => [...text.matchAll(/\{(\w+)\}/g)].map((hole) => hole[1])))].sort();
 
-const SAME_WORD_IN_BOTH_LANGUAGES = new Set(["Agent", "agent", "Model", "Status", "Prompt", "Harness", "Ingress", "ID", "ok", "Python {version}"]);
+const SAME_WORD_IN_BOTH_LANGUAGES = new Set(["Agent", "agent", "Model", "Status", "Prompt", "Harness", "Ingress", "ID", "ok", "Python {version}", "https://"]);
 const GLOSSARY: Record<string, Record<string, string>> = JSON.parse(readFileSync(join(FRAMEWORK, "glossary.json"), "utf8"));
 const HOLE_OR_IDENTIFIER = /\{\w+\}|\S*\w[:.]\w\S*/g;
 const lacksTheTerm = (english: Message, translated: Message, term: string, stem: string) =>
@@ -178,7 +178,7 @@ function literalKeysAndDynamicCalls(file: string): { uses: Use[]; dynamic: strin
 }
 
 const MODULES_WITH_SCREENS = dirs(MODULES).filter((name) => existsSync(join(MODULES, name, "panel", "index.ts")));
-const KEYS_WITH_ENGLISH_OUTSIDE_A_CATALOG = ["config.", "acl.", "module.", "nav.", "joblink", "limit."];
+const KEYS_WITH_ENGLISH_OUTSIDE_A_CATALOG = ["config.", "acl.", "module.", "nav.", "joblink", "toolsetaction", "limit."];
 
 describe("the keys the source asks for", () => {
   const scanned = SOURCE_ROOTS.flatMap(sourceFiles).map(literalKeysAndDynamicCalls);
@@ -226,6 +226,7 @@ function textsOfDescriptor(module: string): string[] {
     if (ts.isObjectLiteralExpression(node)) {
       if (property(node, "nav")) keys.push(`nav.${literal(property(node, "path"))}`);
       if (property(node, "jobLink")) keys.push("joblink");
+      if (property(node, "toolsetAction")) keys.push("toolsetaction");
     }
     ts.forEachChild(node, visit);
   };

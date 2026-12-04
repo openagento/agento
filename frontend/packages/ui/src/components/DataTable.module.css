@@ -6,3 +6,11 @@
 .prose {
   min-width: 14rem;
 }
+
+/* One line at most this wide, with an ellipsis: one long value must not push the whole grid wide. */
+.clip {
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

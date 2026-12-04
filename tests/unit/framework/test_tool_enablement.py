@@ -11,6 +11,7 @@ from agento.framework.admin.data import EnablementItem
 from agento.framework.admin.screens._enablement import prompt_label
 from agento.framework.module_validator import validate_module
 from agento.framework.tool_enablement import (
+    RequiresMap,
     blocked_by,
     effective_tools_for_view,
     is_effective,
@@ -19,6 +20,12 @@ from agento.framework.tool_enablement import (
 )
 
 BASE = {"name": "demo", "version": "1.0.0", "description": "d"}
+
+
+def _db_without_module_tool_rows():
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchall.return_value = []
+    return conn
 
 
 def _mk(tmp_path, tools):
@@ -67,7 +74,7 @@ class TestValidation:
 
 
 class TestBlockedBy:
-    REQUIRES: ClassVar[dict[str, str]] = {"jira_search": "jira"}
+    REQUIRES: ClassVar[dict[str, str | None]] = {"jira_search": "jira", "jira": None}
 
     def test_none_when_master_enabled(self):
         assert blocked_by("jira_search", self.REQUIRES, lambda n: True) is None
@@ -76,7 +83,7 @@ class TestBlockedBy:
         assert blocked_by("jira_search", self.REQUIRES, lambda n: n != "jira") == "jira"
 
     def test_tool_without_requires_is_never_blocked(self):
-        assert blocked_by("email_send", {}, lambda n: False) is None
+        assert blocked_by("email_send", {"email_send": None}, lambda n: False) is None
 
     def test_own_value_does_not_block_itself(self):
         """blocked_by describes ancestors only; the tool's own '0' is plain 'disabled'."""
@@ -102,7 +109,7 @@ class TestBlockedBy:
 
 
 class TestIsEffective:
-    REQUIRES: ClassVar[dict[str, str]] = {"jira_search": "jira"}
+    REQUIRES: ClassVar[dict[str, str | None]] = {"jira_search": "jira", "jira": None}
 
     def test_true_when_own_key_and_master_are_on(self):
         assert is_effective("jira_search", self.REQUIRES, lambda n: True) is True
@@ -141,7 +148,7 @@ class TestScanRequires:
         # pass while an installed extension's tool requirements stayed unenforced.
         with patch("agento.framework.module_discovery.scan_all_modules", return_value=[m]), \
              patch("agento.framework.module_status.filter_enabled", side_effect=lambda x: x):
-            assert scan_tool_requires() == {"demo_a": "demo"}
+            assert scan_tool_requires() == {"demo": None, "demo_a": "demo"}
 
 
 class TestToolListStatus:
@@ -160,7 +167,7 @@ class TestToolListStatus:
         with patch("agento.framework.bootstrap.get_manifests", return_value=[manifest]), \
              patch("agento.framework.config_resolver.ScopedConfigService", return_value=svc), \
              patch("agento.framework.tool_enablement.scan_tool_requires",
-                   return_value={"jira_search": "jira"}), \
+                   return_value=RequiresMap({"jira_search": "jira", "jira": None})), \
              patch("agento.framework.cli.runtime._load_framework_config",
                    return_value=({}, None, None)), \
              patch("agento.framework.db.get_connection", return_value=MagicMock()):
@@ -191,7 +198,7 @@ class TestIsEffectiveForView:
         self._Svc.values = values
         with patch("agento.framework.bootstrap.get_manifests", return_value=manifests), \
              patch("agento.framework.config_resolver.ScopedConfigService", self._Svc):
-            return is_effective_for_view(object(), "demo_a", agent_view_id=7)
+            return is_effective_for_view(_db_without_module_tool_rows(), "demo_a", agent_view_id=7)
 
     @pytest.mark.parametrize(("values", "expected"), [
         ({"tools/demo_a/is_enabled": "1", "tools/demo/is_enabled": "1"}, True),
@@ -258,5 +265,5 @@ def test_effective_tools_for_view_reads_one_scoped_config():
     manifests = [MagicMock(tools=[_t("demo"), _t("demo_a", requires="demo"), _t("other")])]
     with patch("agento.framework.bootstrap.get_manifests", return_value=manifests), \
          patch("agento.framework.config_resolver.ScopedConfigService", _Svc):
-        assert effective_tools_for_view(object(), 7, ["demo", "demo_a", "other", "unknown"]) == {"other"}
+        assert effective_tools_for_view(_db_without_module_tool_rows(), 7, ["demo", "demo_a", "other", "unknown"]) == {"other"}
     assert built == [("agent_view", 7, True)]

@@ -68,27 +68,32 @@ class FakeCatalogDb:
             self._result = [dict(r) for r in self.rows.values() if r["source"].startswith("module:")]
         elif sql.startswith("SELECT c.id"):
             self._result = self._joined()
-        elif sql.startswith("UPDATE tool_catalog SET present = 0"):
+        elif sql.startswith("UPDATE tool_catalog c SET present = 0"):
             self.writes.append("absent")
-            for tool_id in params:
+            for tool_id in params[:-1]:  # the last one is the source prefix of the ownership check
                 self.rows[tool_id]["present"] = 0
-        else:
-            raise AssertionError(f"unexpected statement: {sql}")
-
-    def executemany(self, sql, seq):
-        for params in seq:
-            if sql.startswith("INSERT INTO tool_catalog"):
-                self.writes.append("insert")
-                source, tool_name, alias, toolset, description, labels, contract = params
+            self.rowcount = len(params) - 1
+        elif sql.startswith("INSERT INTO tool_catalog"):  # one statement per chunk of 7-value rows
+            self.writes.append("insert")
+            values = params[:-1]  # the last one is the source prefix of the ownership check
+            for i in range(0, len(values), 7):
+                source, tool_name, alias, toolset, description, labels, contract = values[i:i + 7]
                 tool_id = len(self.rows) + 1
                 self.rows[tool_id] = {
                     "id": tool_id, "source": source, "tool_name": tool_name, "alias": alias,
                     "toolset": toolset, "description": description, "default_labels": labels,
                     "contract_hash": contract, "reviewed_hash": None, "revision": 0, "present": 1,
                 }
-            elif sql.startswith("UPDATE tool_catalog SET"):
+            self.rowcount = len(values) // 7
+        else:
+            raise AssertionError(f"unexpected statement: {sql}")
+
+    def executemany(self, sql, seq):
+        self.rowcount = len(seq)
+        for params in seq:
+            if sql.startswith("UPDATE tool_catalog c SET"):
                 self.writes.append("update")
-                alias, toolset, description, labels, bump, contract, tool_id = params
+                alias, toolset, description, labels, bump, contract, tool_id, _prefix = params
                 self.rows[tool_id].update(
                     alias=alias, toolset=toolset, description=description, default_labels=labels,
                     revision=self.rows[tool_id]["revision"] + bump, contract_hash=contract, present=1,

@@ -8,12 +8,12 @@ export interface CatalogEntry { id: number; source: string; labels: string[]; re
 /** `requires` (tools only) is the master tool's name; `catalog` reaches the admin role only. */
 export interface EnablementItem {
   name: string; path: string; enabled: boolean; explicit_here: boolean; blocked_by?: string | null;
-  requires?: string | null; catalog?: CatalogEntry | null;
+  requires?: string | null; review_needed?: boolean; catalog?: CatalogEntry | null;
 }
 export type Groups = { group: string; label?: string; items: EnablementItem[] }[];
 
 /** What a leaf row shows beside its label. */
-export interface EnablementInfo { blockedBy?: string | null; inherited?: boolean; labels?: string[] }
+export interface EnablementInfo { blockedBy?: string | null; review?: boolean; inherited?: boolean; labels?: string[] }
 
 /** A group whose own name matches keeps all its items; otherwise only the items that match. */
 export function toTreeData(groups: Groups, search: string): TreeNodeData[] {
@@ -27,7 +27,7 @@ export function toTreeData(groups: Groups, search: string): TreeNodeData[] {
       children: kept.map((i): TreeNodeData => ({
         value: i.path, label: i.name,
         nodeProps: {
-          blockedBy: i.blocked_by, inherited: i.enabled && !i.explicit_here, labels: i.catalog?.labels,
+          blockedBy: i.blocked_by, review: Boolean(i.blocked_by) && Boolean(i.review_needed), inherited: i.enabled && !i.explicit_here, labels: i.catalog?.labels,
         } satisfies EnablementInfo,
       })),
     }];

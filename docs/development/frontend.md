@@ -105,6 +105,11 @@ npm test            # build, lint, then every unit test and every story in headl
   its own save.
 - **A `DataTable` cell is a plain function, called on each render.** Do not render it as a component:
   a new component type per render remounts the cell, and an open select in it closes.
+- **A table value has a max width.** `DataTable` puts a text or number cell on one line, at most
+  16rem wide, cut with an ellipsis, and the full value is the hover title. A cell that is an
+  element with unbounded text (`<code>`, a link) wraps it in `Clip` (`<Clip text={v}><code>{v}</code></Clip>`).
+  A column marked `nowrap` (a badge, a time) or `prose` (long text that wraps) is not clipped.
+  The kit `.ag-table` does not clip yet: that needs a new kit version (UI-3).
 - **No credential in the UI.** The CSRF token lives in a module closure in `session.ts`: never in
   storage, a cookie the page can read, a URL or a log. A write with no token is not sent. The
   launch exchange code is used once, in a hidden form POST, and is never in a URL, a cache, React
@@ -285,8 +290,8 @@ namespace and language: `src/agento/framework/i18n/ui/<tag>.json` (the `@agento/
   a coded exception (or a subclass of one) with no `code` ([panel.md](../architecture/panel.md#error-codes)).
 - **Derived keys.** The Config screen reads `<module>:config.<field path>.label`, `.description`
   and `.option.<value>`, and `<module>:module.title`; the nav reads `<module>:nav.<route path>`,
-  and the job Details drawer reads `<module>:joblink`. With no such key the manifest's or the
-  descriptor's own text shows. The English source of `nav` and `joblink` is the descriptor
+  the job Details drawer reads `<module>:joblink`, and the Tools refresh icon reads `<module>:toolsetaction`. With no such key the manifest's or the
+  descriptor's own text shows. The English source of `nav`, `joblink` and `toolsetaction` is the descriptor
   (`<module>/panel/index.ts`); `catalog.test.ts` fails when a translation lacks one of them.
 - **A literal text fails lint.** In `packages/ui/src`, `panel/src` and `<module>/panel`, ESLint
   (`no-restricted-syntax`, the `LITERAL_TEXT` selectors in `eslint.config.js`) refuses a text with
@@ -469,8 +474,7 @@ call `/api/admin/*` ([panel.md](../architecture/panel.md#admin-screens)).
   search changes nothing). `TrifectaAlert` shows above the tree. The conversation shows each run's
   frozen `tool_risk` above its turn: a red `TrifectaAlert` for `trifecta: true` ("Lethal trifecta")
   and `"possible"` ("Possible lethal trifecta"); a yellow "Assessment incomplete" note when
-  coverage is not complete without a trifecta (a `pending` direct check, direct MCP servers named,
-  an error); nothing for an old run (`null`). A top-level run whose warning equals the previous
+  coverage is not complete without a trifecta (an old row with a `pending` direct check or named direct servers, an error); nothing for an old run (`null`). A top-level run whose warning equals the previous
   assessed run's (verdict, tools per group, gaps) shows it compact: still red, "Same risk as the
   last assessment.", the groups behind an underlined **Show tools** link in the alert's own text
   color. A run with no assessment in between is skipped. The first run, a changed risk, a sub-agent card and
@@ -523,6 +527,14 @@ needs that column, so it reads the rows. Measured on 500 000 realistic jobs with
 by duration 1 s. A sort that the index does not cover scans the table, so keep job retention in
 mind (ROADMAP.md).
 
+## Form pages
+
+A form page has one shape (RULES.md UI-10, UI-11), and `src/agento/modules/scheduler/panel/ScheduleForm.tsx`
+is its reference: `PageColumn`, `PageHeader`, then `Sections` that open and close, then one compact
+submit button. A section has a title, a one-line description and a summary that shows when it is
+closed. A refusal `code` maps to a field, so the error shows under it and its section opens.
+`mcp_gateway/panel/ConnectorForm.tsx` follows the same shape. A dialog may keep a flat list of fields.
+
 ## Adding a module screen
 
 Only a **core** module (`src/agento/modules/<name>/`) may ship panel code. A user or PyPI module
@@ -536,10 +548,12 @@ const panel: PanelModule = {
   contractVersion: 1,
   id: "<name>",                                   // the module directory
   availability: { probe: "/api/<name>/<a GET route the module owns>" },
-  routes: [{ path: "/<name>", nav: "<Label>", load: () => import("./Page.tsx") }],
+  routes: [{ path: "/<name>", nav: "<Label>", icon: "plug", load: () => import("./Page.tsx") }],
 };
 export default panel;
 ```
+
+`icon` is optional and names one of the shell's nav icons (`NavIcon` in `@agento/api`: `chat`, `plug`, `apps`, `calendar`, `archive`); a new icon is one line in `Shell.tsx` and in that type. A screen tells the user the result of an action with `notify()` from `@agento/ui` (a toast, red for a failure), never a bare `<p>`.
 
 `npm run gen` collects every `modules/*/panel/index.ts` into the registry and stops the build with
 a `RegistryContractError` when a module breaks the contract. The panel shows the screen only when
@@ -642,3 +656,8 @@ devDependencies only, so none of them reaches the panel bundle. To use a pattern
 | Each Mantine component = its `.ag-*` twin (computed styles and layout), light and dark | `packages/ui/src/acceptance/Parity.stories.tsx` |
 | The wheel ships the panel and the kit (runs after the build) | `tests/check_wheel_frontend.py` |
 | Proxy routes and cache headers | `tests/unit/framework/docker/test_proxy_config.py`, `docker/smoke/proxy-smoke.sh` |
+
+## Toolset action and the Administration group
+
+- `PanelRoute.group: "admin"` puts a module's nav entry in the Administration group, after the core screens. It shows once the module's probe answers 2xx.
+- `PanelModule.toolsetAction` `{ label, prefix, api }` puts a refresh icon on the Tools group row of every toolset whose name starts with `prefix`. A click is `POST api` (`{key}` is the name without the prefix), then the list is read again. It shows only while the module's probe answers 2xx. The Tools screen names no module.

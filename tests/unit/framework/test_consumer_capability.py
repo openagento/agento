@@ -428,8 +428,7 @@ class TestTestPolicyAtClaim:
 
 
 class TestToolRiskAtClaim:
-    """The assessment rides the execution mint, and the direct MCP servers are recorded once
-    after the workspace through the provider's optional `record_tool_risk` (Task 6)."""
+    """The assessment rides the execution mint."""
 
     def test_claim_passes_tool_risk_to_execution_row(self):
         from agento.framework.execution_hooks import RunProfile
@@ -455,75 +454,9 @@ class TestToolRiskAtClaim:
                     and getattr(n.func, "id", None) == "RunProfile")
         assert any(k.arg == "tool_risk" for k in mint.keywords)
 
-    def test_direct_servers_recorded_after_materialize(self):
-        import ast
+    def test_the_run_has_no_second_assessment_after_the_workspace(self):
+        """The direct-server check is a refusal inside `materialize_run_workspace`, not a record."""
         import inspect
-        import textwrap
 
-        tree = ast.parse(textwrap.dedent(inspect.getsource(Consumer._run_job)))
-        lines = {}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
-                lines.setdefault(name, node.lineno)
-        assert lines["materialize_run_workspace"] < lines["_record_direct_servers"]
+        assert "_record_direct_servers" not in inspect.getsource(Consumer)
 
-    def _record(self, consumer, provider, *, direct=("github",), artifacts_dir="/w"):
-        from agento.framework import execution_hooks
-
-        conn, cur = _conn()
-        execution_hooks.clear()
-        execution_hooks.SEAMS["execution_id_provider"].register(provider, module="t")
-        pooled = MagicMock()
-        pooled.__enter__ = MagicMock(return_value=conn)
-        pooled.__exit__ = MagicMock(return_value=False)
-        try:
-            with patch.object(consumer, "_db", return_value=pooled), \
-                    patch("agento.framework.consumer.workspace_adapter_for"), \
-                    patch("agento.framework.consumer.detect_direct_mcp_servers",
-                          return_value=list(direct)) as detect:
-                consumer._record_direct_servers(_job(execution_id="e-1"), "h", artifacts_dir,
-                                                "http://toolbox:3001", {"v": 1, "tool_coverage": "complete"})
-        finally:
-            execution_hooks.clear()
-        return conn, cur, detect
-
-    def test_record_tool_risk_after_materialize(self, consumer):
-        from agento.modules.conversation.src.hooks import ConversationExecutionIds
-
-        conn, cur, _ = self._record(consumer, ConversationExecutionIds())
-        updates = [c for c in cur.execute.call_args_list if c.args[0].startswith("UPDATE execution")]
-        assert len(updates) == 1
-        stored, execution_id = updates[0].args[1]
-        assert execution_id == "e-1"
-        assert json.loads(stored) == {"v": 1, "tool_coverage": "complete", "direct": "recorded",
-                                      "uncovered": ["github"], "coverage": "incomplete"}
-        conn.commit.assert_called_once()
-
-    def test_no_update_when_the_provider_lacks_the_member(self, consumer):
-        class MintOnly:
-            def mint(self, *, conn, job_id, attempt, profile=None):
-                return "e-1"
-
-        conn, cur, _ = self._record(consumer, MintOnly())
-        cur.execute.assert_not_called()
-        conn.commit.assert_not_called()
-
-    def test_no_workspace_is_unknown(self, consumer):
-        from agento.modules.conversation.src.hooks import ConversationExecutionIds
-
-        _, cur, detect = self._record(consumer, ConversationExecutionIds(), artifacts_dir=None)
-        detect.assert_not_called()
-        assert json.loads(cur.execute.call_args.args[1][0])["coverage"] == "incomplete"
-
-    def test_a_record_failure_never_fails_the_run(self, consumer, caplog):
-        class Failing:
-            def mint(self, *, conn, job_id, attempt, profile=None):
-                return "e-1"
-
-            def record_tool_risk(self, *, conn, execution_id, tool_risk):
-                raise RuntimeError("mysql://u:secret@h")
-
-        self._record(consumer, Failing())
-        assert "RuntimeError" in caplog.text
-        assert "secret" not in caplog.text

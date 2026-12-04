@@ -59,16 +59,6 @@ class TestPrepareWorkspace:
         content = (work_dir / ".codex" / "config.toml").read_text()
         assert 'approval_mode = "full-auto"' in content
 
-    def test_user_can_shadow_toolbox_entry(self, writer, work_dir):
-        servers = '{"toolbox": {"url": "http://toolbox:3001/sse"}}'
-        writer.prepare_workspace(
-            work_dir, {"model": "o3", "mcp/servers": servers},
-            agent_view_id=2, toolbox_url=self.TOOLBOX,
-        )
-        data = tomllib.loads((work_dir / ".codex" / "config.toml").read_text())
-        assert data["mcp_servers"]["toolbox"]["type"] == "sse"
-        assert data["mcp_servers"]["toolbox"]["url"] == "http://toolbox:3001/sse"
-
     def test_auto_injects_toolbox_streamable_http(self, writer, work_dir):
         writer.prepare_workspace(
             work_dir, {"model": "o3"},
@@ -90,28 +80,14 @@ class TestPrepareWorkspace:
         data = tomllib.loads((work_dir / ".codex" / "config.toml").read_text())
         assert data["mcp_servers"]["toolbox"]["type"] == "streamable_http"
 
-    def test_ignores_invalid_extras_json(self, writer, work_dir):
+    def test_mcp_servers_config_is_ignored_and_a_passthrough_cannot_add_one(self, writer, work_dir):
+        """A remote server is a connector (SEC-9): the toolbox is the only entry."""
         writer.prepare_workspace(
-            work_dir, {"model": "o3", "mcp/servers": "not-json{"},
-            toolbox_url=self.TOOLBOX,
+            work_dir, {"mcp/servers": '{"other": {"url": "http://other:4000/mcp"}}'}, toolbox_url=self.TOOLBOX,
+            harness_config={"config": '[mcp_servers.x]\ncommand = "npx"\n'},
         )
         data = tomllib.loads((work_dir / ".codex" / "config.toml").read_text())
-        # Toolbox is still auto-injected; bad extras are ignored.
-        assert list(data["mcp_servers"].keys()) == ["toolbox"]
-
-    def test_extras_merge_with_toolbox(self, writer, work_dir):
-        import json
-        extras = json.dumps({
-            "other": {"url": "http://other:4000/mcp"},
-        })
-        writer.prepare_workspace(
-            work_dir, {"mcp/servers": extras},
-            agent_view_id=1, toolbox_url=self.TOOLBOX,
-        )
-        data = tomllib.loads((work_dir / ".codex" / "config.toml").read_text())
-        assert data["mcp_servers"]["toolbox"]["type"] == "streamable_http"
-        assert data["mcp_servers"]["other"]["type"] == "streamable_http"
-
+        assert list(data["mcp_servers"]) == ["toolbox"]
 
     def test_defaults_decide_no_sandbox_or_approval_mode(self, writer, work_dir):
         """The same file is HOME for an INTERACTIVE run, whose approval prompting

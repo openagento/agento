@@ -147,8 +147,7 @@ The adapter's responsibility is narrow and is a security contract, not a style c
   `(scheme, host, port)` equal to the toolbox's, and a path of exactly `/mcp` or `/sse`. Use the
   framework helpers `toolbox_origin()` / `is_toolbox_endpoint()` from
   `agento.framework.harness` rather than writing the comparison again.
-- **Never match by substring.** Operators may add third-party MCP servers under
-  `agent_view/mcp/servers`; a `"/mcp" in url` test would hand them the capability. An adapter that
+- **Never match by substring.** A third-party MCP server in the config of a run (a connector never is) must not get the capability; a `"/mcp" in url` test would hand them the capability. An adapter that
   injects the token anywhere but our own endpoint is a security defect.
 - **Validate the trusted input first.** `toolbox_origin()` raises on a `toolbox_url` that is not a
   usable http(s) origin, and the adapter must call it *before* touching any file, so a misconfigured
@@ -229,24 +228,29 @@ tokens from `text` and from every string in `data`, and cuts each string at 64 K
 none. The mapper names no other harness and does no I/O: it runs on the stdout drain thread, in
 the runner. The runner sends each fragment to the worker, and the worker does the rest below.
 
-### Direct MCP servers (optional)
+### Direct MCP servers (required for a run)
 
 ```python
 def direct_mcp_servers(self, artifacts_dir: Path, toolbox_target: tuple[str, str, int]) -> list[str]: ...
 ```
 
-Returns the names of the MCP servers in the run's written config that are **not** the Agento
-toolbox. It reads the files the run uses, after `inject_runtime_params`. It classifies by
-endpoint, never by name: an entry is the toolbox only when it is a URL entry that
-`is_toolbox_endpoint(url, toolbox_target)` accepts. A stdio entry, another URL or an entry with
-no URL is direct. It raises when it cannot read the config.
+The adapter proves that the effective launch config is toolbox-only. It returns the names of the MCP
+servers in the run's written config that are **not** the Agento toolbox. It reads the files the run
+uses, after `inject_runtime_params`. It classifies by endpoint, never by name: an entry is the toolbox
+only when it is a URL entry that `is_toolbox_endpoint(url, toolbox_target)` accepts. A stdio entry,
+another URL or an entry with no URL is direct. It raises when it cannot read the config.
 
-A direct server bypasses the toolbox, so a test run cannot stub its tools: `agento run
---stub-tools` is refused when the list is not empty. The framework calls the member through
-`detect_direct_mcp_servers`, which returns `None` ("unknown") when the member is absent, raises,
-or returns anything but a list of strings; `--stub-tools` is refused then too. Claude reads
-`.mcp.json` and the `mcpServers` of `.claude.json` (top level and per project), Codex reads
-`.codex/config.toml` `mcp_servers`, Pi reads `.pi/agento-toolbox.json`.
+`materialize_run_workspace` (a job and an interactive run share it) calls `refuse_direct_mcp_servers`
+at its end. A non-empty list stops the run with `direct MCP server refused: <names>`. A member that is
+absent, raises or returns anything but a list of strings stops it with `direct MCP check missing:
+<harness>`. The names are never a value of the config. Claude reads `.mcp.json` and the `mcpServers` of
+`.claude.json` (top level and per project), Codex reads `.codex/config.toml` `mcp_servers`, Pi reads
+`.pi/agento-toolbox.json`.
+
+**Upgrade note for an out-of-tree adapter:** add `direct_mcp_servers`. Without it every run of your
+harness stops with `direct MCP check missing`. A passthrough field of your harness that takes native
+config must declare `"native_config": "json"` or `"toml"` in `system.json`, so `config:set` refuses MCP
+servers in it.
 
 ### Reading session files (optional)
 

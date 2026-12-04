@@ -12,6 +12,7 @@ import {
   installAuthSources, createSourceLookup,
 } from './capability.js';
 import { installToolDispatch, createAuditStore, createConsumer } from './dispatcher.js';
+import { createDynamicCheck } from './dynamic-tools.js';
 import { installInvokeRoute } from './invoke-route.js';
 import { runHealthchecks } from './health-run.js';
 import { SqlPoolRegistry } from './adapters/sql-pool-registry.js';
@@ -59,6 +60,7 @@ const dispatchDeps = {
   audit: createAuditStore(dbQuery),
   consume: createConsumer(dbQuery),
   reverify: reverifyCapability,
+  checkDynamic: createDynamicCheck(),
   // Enablement is re-read on every call, strictly: a disabled tool is refused at its next call.
   loadOverrides: async (ctx) => (ctx.agent_view_id
     ? (await loadScopedDbOverridesStrict(ctx.agent_view_id)).overrides
@@ -304,7 +306,12 @@ app.get('/health', async (req, res) => {
   // stays (healthy) and other adapters keep serving.
   const wantsScope = req.query.agent_view_id !== undefined || req.query.test === 'true';
   if (!wantsScope) {
-    const { tools } = await createHealthRegistration(null, context);
+    let tools;
+    try {
+      ({ tools } = await createHealthRegistration(null, context));
+    } catch (err) {
+      return sendScopeError(res, err);
+    }
     return res.json({ status: 'ok', tools, playwright: playwright.getPlaywrightState() });
   }
   return healthGuard(req, res, () => scopedHealth(req, res));

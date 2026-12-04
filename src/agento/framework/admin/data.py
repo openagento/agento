@@ -665,6 +665,7 @@ class EnablementItem:
     # get_skill_states (skills have no masters) is unaffected.
     blocked_by: str | None = None
     requires: str | None = None  # the manifest master, so the panel can evaluate an unsaved draft
+    review_needed: bool = False  # the live contract of a connector tool is not approved (not "blocked" for another reason)
     catalog: dict | None = None  # admin only: {id, source, labels, reviewed, revision}
 
 
@@ -681,26 +682,30 @@ def get_all_skill_names(conn) -> list[str]:
         return []
 
 
-def _scan_tools_by_toolset() -> list[tuple[str, list[str]]]:
-    """All registered tools grouped by toolset, toolsets and names both sorted.
+def _scan_tools_by_toolset(conn=None) -> list[tuple[str, list[tuple[str, str]]]]:
+    """All registered tools as ``(name, catalog source)``, grouped by toolset, toolsets and names sorted.
 
     A tool's group is its ``toolset`` field in module.json (declared next to the
     tool), falling back to the module name when absent. Tools from different
     modules that share a ``toolset`` are grouped together. Enumerates manifests
-    directly (like ``tool:list``) so field-less tools are included.
+    directly (like ``tool:list``) so field-less tools are included. With ``conn``, the
+    ``module_tool`` rows of opted-in modules are listed too.
     """
     from ..bootstrap import CORE_MODULES_DIR, USER_MODULES_DIR
+    from ..declared_tools import declared_tools
     from ..module_discovery import scan_all_modules
     from ..module_status import filter_enabled
+    from ..tool_catalog import SOURCE_PREFIX
 
-    groups: dict[str, list[str]] = {}
-    for m in filter_enabled(scan_all_modules(CORE_MODULES_DIR, USER_MODULES_DIR)):
+    groups: dict[str, list[tuple[str, str]]] = {}
+    enabled = filter_enabled(scan_all_modules(CORE_MODULES_DIR, USER_MODULES_DIR))
+    for m in enabled if conn is None else declared_tools(conn, enabled):
         for tool in m.tools:
             name = tool.get("name")
             if not name:
                 continue
             toolset = tool.get("toolset") or m.name
-            groups.setdefault(toolset, []).append(name)
+            groups.setdefault(toolset, []).append((name, f"{SOURCE_PREFIX}{m.name}"))
     return [(toolset, sorted(names)) for toolset, names in sorted(groups.items())]
 
 
@@ -716,38 +721,41 @@ def get_tool_states(conn, scope: str = Scope.DEFAULT, scope_id: int = 0, *,
     ``enabled`` is the tool's OWN resolved value — that is what a checkbox toggle
     writes. ``blocked_by`` carries effectiveness: a tool whose declared ``requires``
     master is off is denied at runtime even when its own value is ``1``.
-    ``with_catalog`` adds each tool's catalog row (effective labels, review status), keyed
-    by name: the validator refuses one tool name in two modules.
+    ``with_catalog`` adds each tool's catalog row (effective labels, review status), joined by
+    source and name: a reserved native tool and a connector master can share a name.
     """
     if conn is None:
         return []
 
     from ..config_resolver import ScopedConfigService
-    from ..tool_enablement import blocked_by, scan_tool_requires
+    from ..tool_enablement import blocked_by, scan_tool_requires, tool_resolver
 
     _ensure_conn(conn)
     svc = ScopedConfigService(conn, scope, scope_id)
-    requires = scan_tool_requires()
-
-    def _resolve(tool_name: str) -> bool:
-        return svc.get(f"tools/{tool_name}/is_enabled") == "1"
+    requires = scan_tool_requires(conn)
+    _resolve = tool_resolver(conn, svc, requires)
 
     catalog = {}
     if with_catalog:
         from ..tool_catalog import load_catalog
 
-        catalog = {t.alias: {"id": t.id, "source": t.source, "labels": sorted(t.labels), "reviewed": t.reviewed,
-                             "revision": t.revision} for t in load_catalog(conn, manifests=())}
+        catalog = {(t.source, t.tool_name): {"id": t.id, "source": t.source, "labels": sorted(t.labels),
+                                             "reviewed": t.reviewed, "revision": t.revision}
+                   for t in load_catalog(conn, manifests=())}
 
-    def _item(name: str) -> EnablementItem:
+    from ..declared_tools import unreviewed_tools
+
+    unreviewed = unreviewed_tools(conn) if with_catalog else set()  # review state is for the admin role only
+
+    def _item(name: str, source: str) -> EnablementItem:
         path = f"tools/{name}/is_enabled"
         return EnablementItem(
             name, path, _resolve(name), svc.is_set_at_scope(path),
             blocked_by=blocked_by(name, requires, _resolve), requires=requires.get(name),
-            catalog=catalog.get(name),
+            review_needed=(source, name) in unreviewed, catalog=catalog.get((source, name)),
         )
 
-    return [(toolset, [_item(n) for n in names]) for toolset, names in _scan_tools_by_toolset()]
+    return [(toolset, [_item(*n) for n in names]) for toolset, names in _scan_tools_by_toolset(conn)]
 
 
 def get_skill_states(conn, scope: str = Scope.DEFAULT, scope_id: int = 0) -> list[EnablementItem]:
@@ -795,6 +803,15 @@ def do_deregister_credential(conn, credential_id: int) -> bool:
 
     _ensure_conn(conn)
     result = deregister_credential(conn, credential_id)
+    conn.commit()
+    return result
+
+
+def do_enable_credential(conn, credential_id: int) -> bool:
+    from ..agent_manager.credential_store import enable_credential
+
+    _ensure_conn(conn)
+    result = enable_credential(conn, credential_id)
     conn.commit()
     return result
 

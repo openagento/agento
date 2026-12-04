@@ -20,7 +20,7 @@ from agento.framework.events import WorkspaceBuildCheckEvent
 from agento.modules.claude.src.config import ClaudeWorkspaceAdapter
 from tests.harness_fixtures import stub_workspace_adapters
 
-pytestmark = pytest.mark.usefixtures("builtin_harnesses")
+pytestmark = pytest.mark.usefixtures("builtin_harnesses", "toolbox_only_run_config")
 
 
 @dataclass
