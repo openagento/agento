@@ -4,14 +4,14 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 import { MailX, Send, UserCheck, UserX, X, KeyRound } from "lucide-react";
-import { ActionIcon, Avatar, Badge, Checkbox, Group, Select, Tabs, Text, Tooltip, VisuallyHidden } from "@mantine/core";
+import { ActionIcon, Avatar, Checkbox, Group, Select, Tabs, Text, Tooltip, VisuallyHidden } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import {
   apiFetch, errorCode, useCan, useErrorText, useMutation, useQuery, useQueryClient, useSession, useSessionLocale, type User,
 } from "@agento/api";
 import {
-  Button, Card, ConfirmDialog, EmptyState, ErrorState, IconAction, DataTable, FormSection, LoadingState, PageHeader, SelectField, TextField,
+  Button, Card, ConfirmDialog, EmptyState, ErrorState, IconAction, DataTable, FormSection, LoadingState, PageHeader, SelectField, StatusBadge, TextField,
   useLookup, useT, type Column,
 } from "@agento/ui";
 import { Roles, useRoles } from "./Roles";
@@ -34,15 +34,6 @@ const MAILBOX = /^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/;
  *  and icon button cannot do in the dark theme: a gray badge is near black there, a red subtle icon is dim. */
 const ink = (light: string, dark: string) => `light-dark(${light}, ${dark})`;
 const DANGER = ink("var(--mantine-color-red-8)", "var(--mantine-color-red-4)");
-const PILL = {
-  active: [ink("#e3f4e7", "rgba(48, 209, 88, 0.18)"), ink("#237032", "#7ee79a")],
-  invited: [ink("#e4eefb", "rgba(77, 171, 247, 0.2)"), ink("#1c5fa8", "#8cc8ff")],
-  expired: [ink("#fff1cf", "rgba(250, 176, 5, 0.2)"), ink("#8a5700", "#ffd166")],
-  inactive: [ink("#ececec", "#3a3a3a"), ink("#424242", "#d4d4d4")],
-} as const;
-const Pill = ({ tone, children }: { tone: keyof typeof PILL; children: ReactNode }) => (
-  <Badge variant="light" style={{ background: PILL[tone][0], color: PILL[tone][1] }}>{children}</Badge>
-);
 /** Every row has the same three action slots, so an icon never moves when a row has fewer actions. */
 const SLOT = { display: "inline-flex", alignItems: "center", justifyContent: "center" } as const;
 const Slot = ({ children, size = 28 }: { children?: ReactNode; size?: number }) => <span data-slot style={{ ...SLOT, width: size, height: size }}>{children}</span>;
@@ -115,12 +106,12 @@ function InviteUser() {
 function UserStatus({ user }: { user: UserRow }) {
   const t = useT("panel");
   const invite = user.invite_status ?? "none";
-  if (user.is_active && invite === "none") return <Pill tone="active">{t("users.status.active")}</Pill>;
+  if (user.is_active && invite === "none") return <StatusBadge tone="succeeded">{t("users.status.active")}</StatusBadge>;
   return (
     <Group gap={4} wrap="nowrap">
-      {!user.is_active && <Pill tone="inactive">{t("users.status.inactive")}</Pill>}
-      {invite === "open" && <Pill tone="invited">{t("users.status.invited")}</Pill>}
-      {invite === "expired" && <Pill tone="expired">{t("users.status.invite_expired")}</Pill>}
+      {!user.is_active && <StatusBadge tone="neutral">{t("users.status.inactive")}</StatusBadge>}
+      {invite === "open" && <StatusBadge tone="info">{t("users.status.invited")}</StatusBadge>}
+      {invite === "expired" && <StatusBadge tone="blocked">{t("users.status.invite_expired")}</StatusBadge>}
     </Group>
   );
 }
@@ -312,7 +303,7 @@ function UserTable() {
                 </div>
                 <Button variant="primary" disabled={bulkRole === null || bulk.isPending} onClick={() => bulkRole && bulk.mutate(bulkRole)}
                   // The shared disabled colour is near the dark page colour: keep a readable one in both themes.
-                  style={bulkRole === null || bulk.isPending ? { background: ink("var(--mantine-color-gray-2)", "#3a3a3a"), color: ink("var(--mantine-color-gray-7)", "#b8b8b8") } : undefined}>
+                  style={bulkRole === null || bulk.isPending ? { background: ink("var(--mantine-color-gray-2)", "var(--mantine-color-dark-4)"), color: ink("var(--mantine-color-gray-7)", "var(--mantine-color-gray-5)") } : undefined}>
                   {t("users.bulk.apply")}
                 </Button>
                 <Button variant="subtle" onClick={() => setSelected(new Set())}>{t("users.bulk.clear")}</Button>
