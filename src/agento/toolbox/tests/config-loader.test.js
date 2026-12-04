@@ -1426,6 +1426,22 @@ describe('registerTools with dynamic tool rows', () => {
     await expect(run({ rows: [], readError: missing(), nativeModule: 'gw', migrated })).rejects.toThrow();
   });
 
+  // BUG (1.8.0 e2e): the installed toolbox user has table grants only, so before setup:upgrade MySQL
+  // answers "denied" for module_tool AND schema_migration. The old grants prove no migration: no rows.
+  const denied = (t) => Object.assign(new Error(`SELECT command denied for table '${t}'`), { code: 'ER_TABLEACCESS_DENIED_ERROR' });
+  it('builds the registry while the grants predate migration 064', async () => {
+    const { registration, captured } = await run({ rows: [], readError: denied('module_tool'), nativeModule: 'gw', migrated: denied('schema_migration') });
+    expect(captured.names).toEqual([]);
+    expect(registration.isEnabled('gw', { 'tools/gw/is_enabled': { value: '1' } })).toBe(true);
+  });
+
+  it.each([
+    ['migration 064 ran', true],
+    ['schema_migration fails otherwise', new Error('server has gone away')],
+  ])('builds no registry when module_tool is denied and %s', async (_label, migrated) => {
+    await expect(run({ rows: [], readError: denied('module_tool'), nativeModule: 'gw', migrated })).rejects.toThrow();
+  });
+
   it('reads the rows with a bound and their catalog review state in the same statement', async () => {
     const { query } = await run({ rows: [row('gw'), labelled()] });
     const [sql, params] = query.mock.calls.find(([q]) => q.includes('present = 1'));

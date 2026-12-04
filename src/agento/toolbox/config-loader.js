@@ -933,21 +933,34 @@ async function loadReservedNames(query, manifestToolNames) {
   return new Set([...manifestToolNames].filter((n) => held.has(keyIdentity(n))));
 }
 
+// The toolbox DB user has table grants only (db_grants.py), so MySQL answers a table it may not read
+// with "denied", never "missing": it does not tell a user what exists.
+const NOT_READABLE = new Set(['ER_NO_SUCH_TABLE', 'ER_TABLEACCESS_DENIED_ERROR']);
+
 /**
- * A `module_tool` read. Before migration 062 runs (an upgrade: the toolbox starts before cron runs
- * `setup:upgrade`) the table is missing, and a database with no 062 row in `schema_migration` holds no
- * row and no reservation, so the answer is "no rows". A missing table after 062 ran is schema loss (a
- * restore without it): its reservations are unknown, so the read throws (SEC-9). So does every other
- * error, and a failed `schema_migration` read.
+ * A `module_tool` read. Before migration 064 runs (an upgrade: the toolbox starts before cron runs
+ * `setup:upgrade`, and cron waits for a healthy toolbox) the table is missing or not granted yet, and the
+ * answer is "no rows":
+ * - `schema_migration` has no 064 row: a pre-migration database holds no row and no reservation.
+ * - `schema_migration` is denied too: the grants predate 064, because the grants that `setup:upgrade`
+ *   writes after migration 064 always include it. The migration has not run.
+ * A missing table after 064 ran is schema loss (a restore without it): its reservations are unknown, so
+ * the read throws (SEC-9). So does every other error.
  */
 async function queryModuleTool(query, sql, params) {
   try {
     return await query(sql, params);
   } catch (err) {
-    if (err?.code !== 'ER_NO_SUCH_TABLE') throw err;
-    const [applied] = await query(
-      "SELECT version FROM schema_migration WHERE version = '064_module_tool' AND module = 'framework'",
-    );
+    if (!NOT_READABLE.has(err?.code)) throw err;
+    let applied;
+    try {
+      [applied] = await query(
+        "SELECT version FROM schema_migration WHERE version = '064_module_tool' AND module = 'framework'",
+      );
+    } catch (stateErr) {
+      if (stateErr?.code === 'ER_TABLEACCESS_DENIED_ERROR') return [[]];
+      throw stateErr;
+    }
     if (applied.length) throw err;
     return [[]];
   }

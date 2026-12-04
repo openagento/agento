@@ -30,6 +30,12 @@ A **connector** is a remote MCP server kept by the toolbox.
   transaction as the insert, also when the first sync fails, so a fix later needs no second step. A tool
   keeps its own switch and stays off until enabled (TBX), so the switch gives an agent no tool. A good
   Test clears a failure but never the sync's note on skipped tools.
+- **Toolbox start before `setup:upgrade` (2026-12-04).** cron runs `setup:upgrade` only after the
+  toolbox is healthy, so the new toolbox must start on the old schema and the old grants. MySQL answers
+  a table that the toolbox user may not read with "denied", not "missing". A denied `module_tool` read
+  counts as "no rows" when `schema_migration` has no `064_module_tool` row, or when `schema_migration`
+  is denied too (the grants from before 064). Residual risk: if the migration ran and the grant step
+  then failed, the toolbox has no connector rows and no reservations until the grants are fixed.
 - **Exact schema converter.** A schema that zod cannot enforce exactly is skipped; no schema is weakened.
 - **Direct MCP servers are removed.** Reversal of the 2026-11-24 bullet "Direct MCP servers are
   detected per harness, not proxied" (D-TOOL-LABELS-1): the owner chose to remove them as untrusted
