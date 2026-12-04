@@ -13,7 +13,7 @@ By the end, the agent can run `SELECT` queries against both databases via MCP.
 ## Step 1 — Create the Module
 
 ```bash
-agento module:add acme \
+agento make:module acme \
   --description="Acme e-commerce platform" \
   --tool mysql:mysql_acme_prod:"Production MySQL. Tables: orders, products, customers." \
   --tool mysql:mysql_acme_staging:"Staging MySQL. Same schema as production."

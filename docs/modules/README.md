@@ -82,7 +82,7 @@ Agent reads module content from per-agent_view workspace builds (`workspace/buil
 ## Quick Start
 
 ```bash
-bin/agento module:add my-system --tool mysql:mysql_my_prod:"My Production DB"
+bin/agento make:module my-system --tool mysql:mysql_my_prod:"My Production DB"
 # Omit the value → agento prompts, paste, Ctrl+D. Keeps the secret out of bash history.
 bin/agento config:set my_system/tools/mysql_my_prod/pass
 ```

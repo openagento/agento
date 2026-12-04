@@ -1,13 +1,12 @@
 # Module Commands
 
-## module:add
+## make:module
 
-Create a new module with tool definitions.
+Shortcut: `ma:mo`. Scaffold a new user module with tool definitions in `app/code/<name>/`.
 
 ```bash
-bin/agento module:add my-ecommerce \
+bin/agento make:module my-ecommerce \
   --description="My e-commerce platform" \
-  --repo=git@github.com:org/my-ecommerce.git \
   --tool mysql:mysql_ecom_prod:"Production MySQL (read-only)" \
   --tool mysql:mysql_ecom_staging:"Staging MySQL" \
   --tool opensearch:opensearch_ecom:"Product search index"
@@ -25,18 +24,22 @@ The command auto-generates field schemas based on tool type:
 
 Each scaffolded tool also gets `toolset` set to the module name — it is required by `module:validate` and groups the tool in the admin TUI. Edit it if you want a different grouping.
 
-> ⚠️ **`mysql_root` grants FULL read/write** (INSERT, UPDATE, DELETE, TRUNCATE, DDL) on its database — there is no app-layer SQL guard, unlike `mysql`, which is read-only. The declared type IS the capability, so it is granted at review time and cannot be changed at runtime. `_root` is a reserved suffix: a `mysql_root` tool's name must end in it (`--tool mysql_root:mysql_sandbox_root:"…"`) and no other type may use it. `module:add` rejects either violation, so promoting a tool means renaming it — and a new name has no `is_enabled` grant to inherit. Back it with a least-privilege DB login scoped to that one database, and enable it only on agent_views that do not ingest untrusted content. See [Built-in Adapters → MySQL root](../tools/built-in-adapters.md#mysql-root-full-readwrite).
+> ⚠️ **`mysql_root` grants FULL read/write** (INSERT, UPDATE, DELETE, TRUNCATE, DDL) on its database — there is no app-layer SQL guard, unlike `mysql`, which is read-only. The declared type IS the capability, so it is granted at review time and cannot be changed at runtime. `_root` is a reserved suffix: a `mysql_root` tool's name must end in it (`--tool mysql_root:mysql_sandbox_root:"…"`) and no other type may use it. `make:module` rejects either violation, so promoting a tool means renaming it — and a new name has no `is_enabled` grant to inherit. Back it with a least-privilege DB login scoped to that one database, and enable it only on agent_views that do not ingest untrusted content. See [Built-in Adapters → MySQL root](../tools/built-in-adapters.md#mysql-root-full-readwrite).
 
 ### What It Creates
 
 ```
-modules/my-ecommerce/
+app/code/my-ecommerce/
   module.json       # Manifest with tool definitions and field schemas
   config.json       # Empty defaults (edit to add non-secret defaults)
+  di.json           # Empty
+  events.json       # Empty
+  data_patch.json   # Empty
+  cron.json         # Empty
+  src/
+    __init__.py
   knowledge/
     README.md       # Placeholder
-  prompts/
-  skills/
 ```
 
 After creating, run `workspace:build --all` to update workspace builds.
@@ -121,13 +124,15 @@ agento module:validate          # no argument — only this form checks CROSS-mo
 `agento module:validate <name>` inspects a single manifest and therefore cannot see a tool-name
 collision with a *different* module (a duplicate inside the same manifest it does catch).
 
-## module:remove
+## Removing a user module
+
+There is no remove command. Disable the module, then delete its directory and rebuild the workspaces:
 
 ```bash
-bin/agento module:remove my-ecommerce
+bin/agento module:disable my-ecommerce
+rm -r app/code/my-ecommerce
+bin/agento workspace:build --all
 ```
-
-Deletes `modules/my-ecommerce/`. Run `workspace:build --all` to update workspace builds.
 
 ## Workspace Integration
 

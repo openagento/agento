@@ -17,12 +17,11 @@
 | **Setup** | |
 | `setup:upgrade [--dry-run] [--skip-onboarding]` | Apply migrations, data patches, run onboarding ([onboarding details](onboarding.md)) |
 | **Modules** | |
-| `module:add <name>` | Add a module ([details](modules.md)) |
+| `make:module <name>` (`ma:mo`) | Scaffold a new user module in `app/code/` ([details](modules.md)) |
 | `module:list` | List installed modules |
 | `module:enable <name>` | Enable a module |
 | `module:disable <name>` | Disable a module |
 | `module:validate [name]` | Validate module structure |
-| `module:remove <name>` | Remove a module |
 | **Config** | |
 | `config:set <path> <value> [--scope=S] [--scope-id=N]` | Set config override in DB ([details](config.md)) |
 | `config:get <path\|module>` | Get config value (exact path or module tree view) |

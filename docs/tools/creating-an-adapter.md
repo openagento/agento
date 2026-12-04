@@ -170,7 +170,7 @@ The only sanctioned way to grant write access is a **separate adapter type with 
 A full-access tier must also:
 
 - Say so in both the tool description and the `query` parameter description, including that a timed-out statement may still have been applied.
-- Require a capability marker in the tool NAME, registered in `module_validator.FULL_ACCESS_TOOL_NAME_SUFFIXES` so `module:add` and `module:validate` enforce it too. Tool enablement is keyed by name and records nothing about capability, so without a marker an in-place `type` edit would inherit an existing read-only grant. The suffix must be enforced in BOTH directions — required on the full-access type, and reserved from every other type — or a tool can simply squat the name before being escalated. Reuse the existing `_root` suffix rather than inventing a per-adapter one.
+- Require a capability marker in the tool NAME, registered in `module_validator.FULL_ACCESS_TOOL_NAME_SUFFIXES` so `make:module` and `module:validate` enforce it too. Tool enablement is keyed by name and records nothing about capability, so without a marker an in-place `type` edit would inherit an existing read-only grant. The suffix must be enforced in BOTH directions — required on the full-access type, and reserved from every other type — or a tool can simply squat the name before being escalated. Reuse the existing `_root` suffix rather than inventing a per-adapter one.
 - Document that the database user's `GRANT`s are the real boundary.
 
 Every adapter should log through `options.log` when present (the session logger, which names the verified caller on every line), falling back to the process-wide MCP logger — otherwise an invocation has no caller in `toolbox_mcp.log`.
