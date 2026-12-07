@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { ComponentType } from "react";
 import { AppShell, Burger, Group, NavLink, useComputedColorScheme, useMantineColorScheme } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
@@ -100,8 +100,6 @@ export function Shell({ modules }: { modules: PanelModule[] }) {
     notifications.clean();
     navigate("/login");
   };
-  // agento-ui.css reads data-theme; Mantine reads its own attribute. Keep them equal.
-  useEffect(() => { document.documentElement.dataset.theme = scheme; }, [scheme]);
   if (!user) return null;
 
   return (

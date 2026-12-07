@@ -5,6 +5,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { QueryClientProvider, getUser, queryClient } from "@agento/api";
 import { AgentoUiProvider } from "@agento/ui";
+import { ThemeAttribute } from "./App";
 import { SessionI18n } from "./I18n";
 import { routes } from "./router";
 import { servedBootstrap, servedCatalog, sessionBody, sessionLocale, stubRoutes, teardown } from "./routes/admin/testing";
@@ -39,6 +40,14 @@ describe("public pages: layout", () => {
     expect(name.nextElementSibling?.tagName).toBe("DIV");
     expect((name.parentElement as HTMLElement).style.maxWidth).toBe("400px");
     expect((name.closest("main") as HTMLElement).style.minHeight).toBe("100dvh");
+  });
+});
+
+describe("public pages: theme", () => {
+  it("the kit stylesheet gets the theme outside the signed-in shell", () => {
+    delete document.documentElement.dataset.theme;
+    render(<AgentoUiProvider env="test" forceColorScheme="dark"><ThemeAttribute /></AgentoUiProvider>);
+    expect(document.documentElement.dataset.theme).toBe("dark");
   });
 });
 
