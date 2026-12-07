@@ -1,10 +1,11 @@
-/* A visible 2px focus ring for text fields: the shared kit marks focus with a 1px border only, and
+/* A visible 1px focus ring for text fields: the shared kit marks focus with a 1px border only, and
    its rules are more specific than a plain one. It stays in the error state, in the error colour.
-   The kit and the theme are not changed. */
-html input:focus-visible,
-html textarea:focus-visible {
-  outline: 2px solid var(--mantine-primary-color-filled) !important;
-  outline-offset: 1px;
+   The kit and the theme are not changed. An `unstyled` field sits inside a box that marks focus
+   itself (the chat pill), so a second ring inside it is skipped. */
+html input:focus-visible:not([data-variant="unstyled"]),
+html textarea:focus-visible:not([data-variant="unstyled"]) {
+  outline: 1px solid var(--mantine-primary-color-filled) !important;
+  outline-offset: 0;
 }
 html input[aria-invalid="true"]:focus-visible,
 html textarea[aria-invalid="true"]:focus-visible {

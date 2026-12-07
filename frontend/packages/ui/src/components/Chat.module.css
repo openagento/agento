@@ -129,7 +129,7 @@
   border-radius: var(--mantine-radius-xl);
   background-color: var(--mantine-color-default);
 }
-.pill:focus-within { border-color: var(--mantine-color-dimmed); }
+.pill:focus-within { border-color: var(--mantine-primary-color-filled); }
 /* The textarea is the pill's own surface: the box is the pill. */
 /* One line of text is shorter than the icon buttons beside it, and the row is bottom-aligned,
    so without this the text sits low against them. Once the text grows past the buttons the
