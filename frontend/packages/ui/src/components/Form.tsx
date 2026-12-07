@@ -25,9 +25,10 @@ type FieldProps = { label: string; hint?: string; error?: string | null; contain
 // The hint goes under the input, as `.ag-field__hint` does in a miniapp.
 const ORDER = ["label", "input", "description", "error"] as ("label" | "input" | "description" | "error")[];
 
-export function TextField({ label, hint, error, contained: inside, hideLabel, ...input }: FieldProps & Omit<InputHTMLAttributes<HTMLInputElement>, "size">) {
+// `required` marks the field but never sets the native attribute: the server decides, and the browser must not block the submit (UI-11).
+export function TextField({ label, hint, error, contained: inside, hideLabel, required, ...input }: FieldProps & Omit<InputHTMLAttributes<HTMLInputElement>, "size">) {
   return <TextInput label={hideLabel ? undefined : label} aria-label={hideLabel ? label : undefined} description={hint} error={error}
-    inputWrapperOrder={ORDER} classNames={inside ? contained : undefined} {...input} />;
+    inputWrapperOrder={ORDER} classNames={inside ? contained : undefined} withAsterisk={required} aria-required={required} {...input} />;
 }
 
 /** A text area that grows with its text, from `minRows` up to `maxRows`. Panel-only: a miniapp
