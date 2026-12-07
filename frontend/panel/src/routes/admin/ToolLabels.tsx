@@ -57,7 +57,7 @@ function NameDialog({ label, onClose }: { label: ToolLabel | "new" | null; onClo
       closeButtonProps={{ "aria-label": t("action.close") }}>
       <form onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
         <Stack gap="md">
-          <TextInput label={t("labels.name")} placeholder={t("labels.name_placeholder")} required data-autofocus value={name} maxLength={NAME_MAX}
+          <TextInput label={t("labels.name")} placeholder={t("labels.name_placeholder")} withAsterisk aria-required data-autofocus value={name} maxLength={NAME_MAX}
             onChange={(e) => setName(e.currentTarget.value)}
             description={editing ? t("labels.key_stays", { key: editing.key }) : t("labels.key_made")}
             error={save.error instanceof ApiError && save.error.status === 409 ? t("labels.exists")

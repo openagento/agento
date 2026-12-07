@@ -40,9 +40,9 @@ function AddRole({ opened, onClose }: { opened: boolean; onClose: () => void }) 
     <Modal opened={opened} onClose={close} title={t("roles.add")} centered closeButtonProps={{ "aria-label": t("action.close") }}>
       <form onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
         <Stack gap="md">
-          <TextInput label={t("roles.name")} placeholder={t("roles.name_placeholder")} required data-autofocus value={label}
+          <TextInput label={t("roles.name")} placeholder={t("roles.name_placeholder")} withAsterisk aria-required data-autofocus value={label}
             onChange={(e) => setLabel(e.currentTarget.value)} />
-          <TextInput label={t("roles.code")} required value={value} onChange={(e) => setCode(e.currentTarget.value)}
+          <TextInput label={t("roles.code")} withAsterisk aria-required value={value} onChange={(e) => setCode(e.currentTarget.value)}
             description={t("roles.code_hint")}
             error={value && !ROLE_CODE.test(value) ? t("roles.code_invalid")
               : create.error ? errorText(create.error, "roles.create_failed") : null} />

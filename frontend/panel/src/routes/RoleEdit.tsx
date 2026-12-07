@@ -43,7 +43,7 @@ function RoleInfo({ role }: { role: RoleDetail }) {
     <Paper withBorder p="lg" radius="md" maw={560}>
       <form onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
         <Stack gap="md">
-          <TextInput label={t("roles.name")} required value={label} disabled={save.isPending} onChange={(e) => setLabel(e.currentTarget.value)}
+          <TextInput label={t("roles.name")} withAsterisk aria-required value={label} disabled={save.isPending} onChange={(e) => setLabel(e.currentTarget.value)}
             error={save.error ? errorText(save.error, "roles.save_failed") : null} />
           <TextInput label={t("roles.code")} value={role.code} readOnly variant="filled"
             description={t("roles.code_fixed")} />
