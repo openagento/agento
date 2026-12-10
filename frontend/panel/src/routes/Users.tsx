@@ -1,9 +1,9 @@
 // Users and roles (PRD E2 §5). The API checks the leaves; this screen only renders what the
-// routes answer. An admin never sees or sets a password: a user is invited by e-mail, and a
-// reset is a link the user gets by e-mail.
+// routes answer. A user is invited by e-mail; an admin never sees a password. An admin edits a
+// user's login name and password on the Edit user page (UserEdit.tsx), confirmed with their own.
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
-import { MailX, Send, UserCheck, UserX, X, KeyRound } from "lucide-react";
+import { MailX, Pencil, Send, UserCheck, UserX, X, KeyRound } from "lucide-react";
 import { ActionIcon, Avatar, Checkbox, Group, Select, Tabs, Text, Tooltip, VisuallyHidden } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
@@ -11,7 +11,7 @@ import {
   apiFetch, errorCode, useCan, useErrorText, useMutation, useQuery, useQueryClient, useSession, useSessionLocale, type User,
 } from "@agento/api";
 import {
-  Button, Card, ConfirmDialog, EmptyState, ErrorState, IconAction, DataTable, FormSection, LoadingState, PageHeader, SelectField, StatusBadge, TextField,
+  AppLink, Button, Card, ConfirmDialog, EmptyState, ErrorState, IconAction, DataTable, FormSection, LoadingState, PageHeader, SelectField, StatusBadge, TextField,
   useLookup, useT, type Column,
 } from "@agento/ui";
 import { Roles, useRoles } from "./Roles";
@@ -19,7 +19,7 @@ import { Roles, useRoles } from "./Roles";
 type InviteStatus = "none" | "open" | "expired";
 /** A row of `GET /api/admin/users`. `invite_status` is separate from `is_active`. */
 /** `can_reset`: the server would accept a reset link for this account (list only). */
-type UserRow = User & { invite_status?: InviteStatus; can_reset?: boolean };
+export type UserRow = User & { invite_status?: InviteStatus; can_reset?: boolean };
 interface BulkResult { id: number; status: "changed" | "skipped"; code?: string }
 
 /** An invited person can open the link for a few days; an invite the admin did not accept or
@@ -28,7 +28,13 @@ const USERS_REFETCH_MS = 30_000;
 /** The most ids one set-role request may hold. */
 const BULK_MAX = 200;
 /** A reset link needs a mailbox: the same shape the server checks before it sends. */
-const MAILBOX = /^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/;
+export const MAILBOX = /^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/;
+
+/** The users list: this screen and the Edit user page read the same query, so both refresh. */
+export const useUsers = (enabled = true) => useQuery({
+  queryKey: ["users"], refetchInterval: USERS_REFETCH_MS, enabled,
+  queryFn: ({ signal }) => apiFetch<UserRow[]>("/api/admin/users", { signal }),
+});
 
 /** A colour that reads in both themes (the panel sets `color-scheme`), for what the shared badge
  *  and icon button cannot do in the dark theme: a gray badge is near black there, a red subtle icon is dim. */
@@ -149,10 +155,10 @@ function UserTable() {
   // role change and (de)activate follow the edit leaf.
   const canInvite = useCan("admin.users.invite"), canEdit = useCan("admin.users.edit");
   const qc = useQueryClient();
-  const users = useQuery({
-    queryKey: ["users"], refetchInterval: USERS_REFETCH_MS,
-    queryFn: ({ signal }) => apiFetch<UserRow[]>("/api/admin/users", { signal }),
-  });
+  const users = useUsers();
+  const navigate = useNavigate();
+  // The Edit user page: only an admin may rename or set a password (the server checks it too).
+  const editable = (u: UserRow) => canEdit && me?.role === "admin" && u.id !== me.id;
   const roles = useRoleOptions();
   const [deactivate, setDeactivate] = useState<UserRow | null>(null);
   const [revoke, setRevoke] = useState<UserRow | null>(null);
@@ -230,7 +236,9 @@ function UserTable() {
         <Avatar name={u.username} radius="xl" aria-hidden
           style={{ background: ink("var(--mantine-color-gray-2)", "var(--mantine-color-dark-4)"), color: ink("var(--mantine-color-gray-8)", "var(--mantine-color-dark-0)") }} />
         <div style={{ minWidth: 0 }}>
-          <Text fz="sm" fw={500} style={{ overflowWrap: "anywhere" }}>{u.username}</Text>
+          {editable(u)
+            ? <AppLink to={`/users/${u.id}`} fz="sm" fw={500} c="inherit" style={{ overflowWrap: "anywhere" }}>{u.username}</AppLink>
+            : <Text fz="sm" fw={500} style={{ overflowWrap: "anywhere" }}>{u.username}</Text>}
           {u.id === me?.id && <Text fz="xs" c="dimmed">{t("users.you")}</Text>}
         </div>
       </Group>
@@ -248,9 +256,13 @@ function UserTable() {
       const touch = narrow ? 44 : undefined;
       const invited = (u.invite_status ?? "none") !== "none";
       const mailbox = MAILBOX.test(u.username);
-      const resetReason = !mailbox ? t("users.reset_no_mailbox") : u.can_reset !== true ? t("users.reset_unavailable") : undefined;
+      const resetReason = !mailbox ? (editable(u) ? t("users.reset_no_mailbox") : t("users.reset_no_mailbox_cli")) : u.can_reset !== true ? t("users.reset_unavailable") : undefined;
       return (
         <Group gap={narrow ? "xs" : 4} wrap="nowrap">
+          <Slot size={touch}>
+            {editable(u) && <IconAction label={t("users.edit.action", { username: u.username })} icon={<Pencil size={16} />}
+              size={touch} onClick={() => void navigate(`/users/${u.id}`)} />}
+          </Slot>
           <Slot size={touch}>
             {canInvite && invited && <RowAction label={t("users.resend")} icon={<Send size={16} />} size={touch} disabled={!u.is_active || busy}
               onClick={() => act.mutate({ user: u, action: "resend" })} />}

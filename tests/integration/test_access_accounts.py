@@ -110,7 +110,8 @@ def test_actor_must_be_active_with_the_role_the_route_check_saw(conn):
         accounts.create_user(conn, "bob", "user", PASSWORD, actor=(plain.id, "admin"))  # stale role
     accounts.set_role(conn, admin.id, "user")
     with pytest.raises(AccessError, match="not allowed"):  # demoted after the route check
-        accounts.set_password(conn, plain.id, "another long password", actor=(admin.id, "admin"))
+        accounts.update_user(conn, plain.id, password="another long password", current_password=PASSWORD,
+                                actor=(admin.id, "admin"))
     accounts.set_role(conn, admin.id, "admin")
     accounts.set_active(conn, admin.id, False)
     with pytest.raises(AccessError, match="not allowed"):

@@ -11,6 +11,7 @@
     "skill": "umiejętnoś",
     "priority": "priorytet",
     "API key": "klucz\\p{L}* API",
-    "connector": "konektor"
+    "connector": "konektor",
+    "login name": "nazw\\p{L}* logowania"
   }
 }

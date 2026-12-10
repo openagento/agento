@@ -203,11 +203,13 @@ their own checks: `/health` (none), `/internal/authz/app` (the proxy secret) and
 ### Panel: Users
 
 The user name is the e-mail address of the person (lower case, 191 characters at most). There is no
-e-mail column, and the panel cannot change a name or an e-mail; the CLI `user:rename` does
-([user.md](../cli/user.md)). An older name with no `@` (for example `admin`) still signs in and changes its
-password. It has no reset and no invitation until it is renamed to one e-mail address. An admin never
-sees or sets a password: the Users screen has an **Invite** form (e-mail, role, language; no password
-field) in place of a create form. `GET /api/admin/users` gives each row `can_reset` (the one predicate `send_reset` uses: the account has a password, is active and its name is one e-mail address; the reset button shows from it, so the button and the server agree) and `invite_status`: `none`,
+e-mail column. An admin changes another user's name and password on the **Edit user** page
+(`/users/<id>`, from the name or the pencil in the list), and types their own password to save
+(DECISIONS.md D-ACCOUNT-6); the own account changes on the Profile page, and the CLI `user:rename`
+renames any account ([user.md](../cli/user.md)). An older name with no `@` (for example `admin`) still
+signs in and changes its password. It has no reset and no invitation until it is renamed to one e-mail
+address. An admin never sees a password: the Users screen has an **Invite** form (e-mail, role,
+language; no password field) in place of a create form. `GET /api/admin/users` gives each row `can_reset` (the one predicate `send_reset` uses: the account has a password, is active and its name is one e-mail address; the reset button shows from it, so the button and the server agree) and `invite_status`: `none`,
 `open` (an unused invite token exists) or `expired`. It is separate from `is_active`; deactivation ends
 the open tokens, so a deactivated pending account shows `expired`. The screen reads the list again every 30 s and after each change.
 
@@ -218,10 +220,11 @@ the open tokens, so a deactivated pending account shows `expired`. The screen re
 | DELETE | `/api/admin/users/<id>` | `admin.users.invite` | revoke: deletes a pending invited user with its tokens, sessions and launches. Any other user is refused (`NOT_INVITED`). An account that any other row refers to (found from the schema: a schedule owner or share, a miniapp membership, a conversation, …) is refused with 409 `ACCOUNT_IN_USE`, because the cascade would delete that row without its owner's authorization or audit |
 | POST | `/api/admin/users/<id>/reset` | `admin.users.edit` | 202; mails a reset link to that user. The admin does not learn the password |
 | POST | `/api/admin/users:set-role` | `admin.users.edit` | `{ids: [1..200], role}` → `{results}`: one entry per id, changed or skipped with a code. A skipped id has a `code`: `SELF_CHANGE` (the own account), `ROLE_UNCHANGED` (the user already has the role: skipped, not reported as changed, not audited, sessions kept), `LAST_ADMIN`, `USER_NOT_FOUND`, `ROLE_UNKNOWN` or `FORBIDDEN` |
+| PATCH | `/api/admin/users/<id>` | `admin.users.edit` | `{username?, password?, role?, is_active?, current_password?}` → the user and `signed_out` (true when the edit ended the user's sessions; the panel says so only then). A new `username` or `password` needs an admin session and `current_password` (the admin's own; `PASSWORD_WRONG`, throttled per account with the Profile change, `AUTH_THROTTLED`); the own account is `SELF_EDIT`. A taken name is `USERNAME_TAKEN`, a name that is not one e-mail address `USERNAME_INVALID`. All fields or none |
 | POST | `/api/profile/password` | `self` | `{current_password, new_password}`; the other sessions end, the current one stays |
 
 - **Who may give a role** (invite, create, `PATCH`, set role; `accounts._can_assign`): an `admin` actor may give any role. Any other actor may give only a role that is not `admin` and that conveys nothing but global panel leaves the actor holds itself: a role with a scoped (workspace or agent_view) grant, a tool grant, or any foreign-key reference to `role.code` outside `user` and `role_grant` (for example a miniapp membership by role) is admin-only to assign. The role and its grants are read under locks in the same transaction. The actor's session and the leaf of the route are checked again under the row lock, so a request that passed the listener before a reset or a grant removal cannot write.
-- Every credential change ends the account's sessions **and miniapp launches** (a launch is a bearer too): password reset, `user:password`, `user:rename`, a role change and deactivation. The own password change (`POST /api/profile/password`) ends the other sessions and **all** launches, and keeps the current panel session.
+- Every credential change ends the account's sessions **and miniapp launches** (a launch is a bearer too): password reset, `user:password`, `user:rename`, a rename or a password set on the Edit user page, a role change and deactivation. The own password change (`POST /api/profile/password`) ends the other sessions and **all** launches, and keeps the current panel session.
 - Invite, resend, revoke, reset and set role run under the row locks of the actor and the target. An
   action on an admin account, or to the `admin` role, needs an admin actor. The last admin is the
   last **active** admin **with a password**: a pending admin does not count.
@@ -229,14 +232,14 @@ the open tokens, so a deactivated pending account shows `expired`. The screen re
   (`user.invited_at` set, `password_hash` NULL). Reset needs a password. Reset and invitation tokens
   need `is_active = 1` when issued and when used.
 - A token is 256 bits; the database keeps only its SHA-256 (`account_token`). It is single use, lives
-  1 h (reset) or 7 days (invite), and a new token ends the old one. A password change, `user:password`
-  and `user:rename` end every open token. A reset ends **all** sessions and does not sign in. An invite accept signs in.
+  1 h (reset) or 7 days (invite), and a new token ends the old one. A password change, `user:password`,
+  `user:rename` and a rename or a password set on the Edit user page end every open token. A reset ends **all** sessions and does not sign in. An invite accept signs in.
 - With no usable SMTP relay (see [core-config-data.md](../config/core-config-data.md)) or no valid
   `core/public_url`, invite, resend and admin reset answer `MAIL_NOT_CONFIGURED` (409). The mail goes
   through a bounded pool; no free slot answers `MAIL_BUSY` (503) and stores nothing. A mail lost on a
   restart is replaced by Resend (there is no outbox).
-- `password` on `POST /api/admin/users` and `PATCH /api/admin/users/<id>` is **deprecated**; the panel
-  never sends it. ROADMAP.md lists the removal (DECISIONS.md D-ACCOUNT-5).
+- `password` on `POST /api/admin/users` is **deprecated**; the panel never sends it. ROADMAP.md lists the
+  removal (DECISIONS.md D-ACCOUNT-5). `password` on the `PATCH` is the Edit user page (D-ACCOUNT-6).
 - The audit is one structured log line per event, with no table and no event
   ([events.md](events.md#account-transitions-have-no-event)).
 

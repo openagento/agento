@@ -1,9 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
-import { getLocale, getUser } from "@agento/api";
+import { onlineManager } from "@tanstack/react-query";
+import { getLocale, getUser, queryClient } from "@agento/api";
 import { SessionI18n } from "../I18n";
-import { Providers, renderInLocale, servedCatalog, sessionLocale, stubApi, teardown, CATALOG_VERSION, type SessionExtras } from "./admin/testing";
+import { mutationCacheText, Providers, renderInLocale, servedCatalog, sessionLocale, stubApi, teardown, CATALOG_VERSION, type SessionExtras } from "./admin/testing";
 import { Profile } from "./Profile";
 
 afterEach(teardown);
@@ -119,6 +120,24 @@ describe("the profile page: password", () => {
       .toEqual([{ current_password: "old-password-1", new_password: "new-password-12" }]);
     await waitFor(() => expect(screen.getByLabelText(/^Current password/)).toHaveValue(""));
     expect(screen.getByLabelText(/^New password again/)).toHaveValue("");
+    expect(mutationCacheText()).not.toMatch(/old-password-1|new-password-12/);
+  });
+
+  it("a change paused offline and then left is never sent", async () => {
+    const api = await stubApi({ "POST /api/profile/password": {} }, [], english);
+    const { unmount } = show();
+    onlineManager.setOnline(false);
+    try {
+      fill("old-password-1", "new-password-12", "new-password-12");
+      await waitFor(() => expect(queryClient.getMutationCache().getAll().some((m) => m.state.isPaused)).toBe(true));
+      unmount();
+    } finally {
+      onlineManager.setOnline(true);
+    }
+    // The test's provider left with the page; the app's provider stays and resumes on reconnect.
+    void queryClient.resumePausedMutations();
+    await waitFor(() => expect(queryClient.getMutationCache().getAll().every((m) => m.state.status === "error")).toBe(true));
+    expect(api.calls("POST", "/api/profile/password")).toEqual([]);
   });
 
   it("two new passwords that differ send nothing and say so", async () => {
@@ -155,6 +174,7 @@ describe("the profile page: password", () => {
     expect(screen.getByLabelText(/^Current password/)).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByLabelText(/^Current password/)).toHaveFocus();
     expect(screen.getByLabelText(/^New password again/)).toHaveValue("new-password-12");
+    expect(mutationCacheText()).not.toMatch(/old-password-1|new-password-12/);
   });
 
   it("reads in Polish", async () => {

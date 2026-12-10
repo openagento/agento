@@ -102,41 +102,65 @@ def user_json(user: accounts.User) -> dict:
 
 
 class LoginThrottle:
-    """Failed logins per username in a sliding window."""
+    """Failed password checks per key in a sliding window. ``attempt`` checks and reserves in one
+    lock hold, so parallel requests cannot all pass the check (SEC-12); ``finish`` ends the
+    reservation. A success clears the failures, never the reservations of requests still in flight."""
 
-    # ponytail: per-process dict bounded to MAX_KEYS (oldest dropped); a DB-backed throttle
+    # ponytail: per-process dict bounded to MAX_KEYS (oldest idle key dropped); a DB-backed throttle
     # when web runs more than one replica.
     LIMIT, WINDOW, MAX_KEYS = 10, 15 * 60, 10_000
 
     def __init__(self) -> None:
-        self._fails: OrderedDict[str, list[float]] = OrderedDict()
+        self._keys: OrderedDict[str, tuple[list[float], int]] = OrderedDict()  # key -> (failures, pending)
         self._lock = threading.Lock()
 
-    def _recent(self, username: str, now: float) -> list[float]:
-        return [t for t in self._fails.get(username, []) if now - t < self.WINDOW]
+    def _state(self, key: str, now: float) -> tuple[list[float], int]:
+        failures, pending = self._keys.get(key, ([], 0))
+        failures = [t for t in failures if now - t < self.WINDOW]
+        if failures or pending:
+            self._keys[key] = (failures, pending)
+        else:
+            self._keys.pop(key, None)
+        return failures, pending
 
-    def blocked(self, username: str) -> bool:
+    def attempt(self, key: str) -> bool:
+        """Reserve one password check, or False when the key is throttled or the store is full of
+        keys with a check in flight."""
         with self._lock:
-            return len(self._recent(username, time.monotonic())) >= self.LIMIT
+            failures, pending = self._state(key, time.monotonic())
+            if len(failures) + pending >= self.LIMIT:
+                return False
+            if key not in self._keys and len(self._keys) >= self.MAX_KEYS:
+                idle = next((k for k, (_, p) in self._keys.items() if not p), None)
+                if idle is None:
+                    return False
+                del self._keys[idle]
+            self._keys[key] = (failures, pending + 1)
+            self._keys.move_to_end(key)
+            return True
 
-    def fail(self, username: str) -> None:
+    def finish(self, key: str, outcome: str) -> None:
+        """End a reservation: ``"wrong"`` counts a failure, ``"ok"`` clears the failures, ``"other"``
+        (a refusal that is not a wrong password, or an error) only releases it."""
         with self._lock:
             now = time.monotonic()
-            self._fails[username] = [*self._recent(username, now), now]
-            self._fails.move_to_end(username)
-            while len(self._fails) > self.MAX_KEYS:
-                self._fails.popitem(last=False)
-
-    def reset(self, username: str) -> None:
-        with self._lock:
-            self._fails.pop(username, None)
+            failures, pending = self._state(key, now)
+            if outcome == "wrong":
+                failures = [*failures, now]
+            elif outcome == "ok":
+                failures = []
+            self._keys[key] = (failures, max(pending - 1, 0))
+            self._state(key, now)
 
     def clear(self) -> None:
         with self._lock:
-            self._fails.clear()
+            self._keys.clear()
 
 
-THROTTLE = LoginThrottle()
+THROTTLE = LoginThrottle()  # login, keyed by username
+# The own password typed to confirm a change, keyed ``password:<user id>``: profile and admin edit share
+# it. Its own store, so anonymous login traffic can never evict a confirmation key.
+CONFIRM_THROTTLE = LoginThrottle()
 _INVALID = "invalid credentials"
 
 
@@ -150,13 +174,16 @@ def login(req: Request) -> Response:
     if not accounts.USERNAME_RE.fullmatch(username):
         dummy_verify(password)
         return error(401, _INVALID, code="AUTH_INVALID_CREDENTIALS")
-    if THROTTLE.blocked(username):
+    if not THROTTLE.attempt(username):
         return error(429, "too many failed logins, try later", code="AUTH_THROTTLED")
-    signed_in = sessions.sign_in(req.conn, username, password)
+    outcome = "other"
+    try:
+        signed_in = sessions.sign_in(req.conn, username, password)
+        outcome = "wrong" if signed_in is None else "ok"
+    finally:
+        THROTTLE.finish(username, outcome)
     if signed_in is None:
-        THROTTLE.fail(username)
         return error(401, _INVALID, code="AUTH_INVALID_CREDENTIALS")
-    THROTTLE.reset(username)
     session, token = signed_in
     return Response(
         200,
@@ -392,22 +419,54 @@ def admin_create_user(req: Request) -> Response:
     return Response(201, user_json(user))
 
 
+def _confirmed(user_id: int, check: Callable[[], None]) -> Response | None:
+    """Run a write that checks the caller's own password, under ``CONFIRM_THROTTLE`` (SEC-12). A
+    refusal is the answer; None is success."""
+    key = f"password:{user_id}"  # not a username shape, so it cannot meet a login key
+    if not CONFIRM_THROTTLE.attempt(key):
+        return error(429, "too many failed attempts, try later", code="AUTH_THROTTLED")
+    outcome = "other"
+    try:
+        check()
+        outcome = "ok"
+    except accounts.AccessError as exc:
+        outcome = "wrong" if exc.code == "PASSWORD_WRONG" else "other"
+        return _access_error(exc)
+    finally:
+        CONFIRM_THROTTLE.finish(key, outcome)
+    return None
+
+
 def admin_update_user(req: Request) -> Response:
     body, user_id = _body(req), int(req.params["id"])
-    if not {"role", "is_active", "password"} & body.keys():
+    if not {"role", "is_active", "password", "username"} & body.keys():
         return error(400, "nothing to change", code="INVALID_REQUEST")
     if "is_active" in body and not isinstance(body["is_active"], bool):
         return error(400, "is_active must be a boolean", code="INVALID_REQUEST")
-    if "password" in body and not isinstance(body["password"], str):
-        return error(400, "password must be a string", code="INVALID_REQUEST")
-    if "role" in body and not isinstance(body["role"], str):
-        return error(400, "role must be a string", code="INVALID_REQUEST")
-    try:
-        accounts.update_user(req.conn, user_id, role=body.get("role"), active=body.get("is_active"),
-                             password=body.get("password"), actor=_actor(req))
-    except accounts.AccessError as exc:
-        return _access_error(exc)
-    return Response(200, user_json(accounts.get_user(req.conn, user_id)))
+    for name in ("password", "role", "username", "current_password"):
+        if name in body and not isinstance(body[name], str):
+            return error(400, f"{name} must be a string", code="INVALID_REQUEST")
+
+    done = []
+
+    def edit() -> None:
+        done.append(account_flows.edit_user(req.conn, user_id, role=body.get("role"), active=body.get("is_active"),
+                                password=body.get("password"), username=body.get("username"),
+                                current_password=body.get("current_password"), actor=_actor(req)))
+
+    # Only a change confirmed with the admin's own password meets the throttle: a role or activation
+    # change from the list neither counts nor clears it.
+    if {"username", "password", "current_password"} & body.keys():
+        if refused := _confirmed(req.session.user.id, edit):
+            return refused
+    else:
+        try:
+            edit()
+        except accounts.AccessError as exc:
+            return _access_error(exc)
+    # `signed_out`: whether the user's sessions ended, so the panel says so only when it is true.
+    signed_out, user = done[0]
+    return Response(200, {**user_json(user), "signed_out": signed_out})
 
 
 def _too_many(retry: int) -> Response:
@@ -496,17 +555,9 @@ def profile_password(req: Request) -> Response:
     current, new = body.get("current_password"), body.get("new_password")
     if not isinstance(current, str) or not isinstance(new, str):
         return error(400, "current_password and new_password are required", code="INVALID_REQUEST")
-    key = f"password:{req.session.user.id}"  # not a username shape, so it cannot meet a login key
-    if THROTTLE.blocked(key):
-        return error(429, "too many failed attempts, try later", code="AUTH_THROTTLED")
-    try:
-        account_flows.change_password(req.conn, req.session.user.id, req.session.id, current, new)
-    except accounts.AccessError as exc:
-        if exc.code == "PASSWORD_WRONG":
-            THROTTLE.fail(key)
-        return _access_error(exc)
-    THROTTLE.reset(key)
-    return Response(200, {})
+    refused = _confirmed(req.session.user.id, lambda: account_flows.change_password(
+        req.conn, req.session.user.id, req.session.id, current, new))
+    return refused or Response(200, {})
 
 
 def admin_invite_user(req: Request) -> Response:

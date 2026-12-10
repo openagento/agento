@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Users } from "./Users";
-import { renderAt, renderInLocale, sessionLocale, stubApi, teardown } from "./admin/testing";
+import { ALL_LEAVES, renderAt, renderInLocale, sessionLocale, stubApi, teardown } from "./admin/testing";
 
 afterEach(() => { teardown(); vi.useRealTimers(); });
 
@@ -61,7 +61,27 @@ describe("Users: status and row actions", () => {
     // No e-mail-shaped name: the reset stays in its slot, disabled, and says why and what to do.
     const legacy = within(rowOf("legacy")).getByRole("button", { name: "Send a password reset link" });
     expect(legacy).toBeDisabled();
-    expect(legacy).toHaveAccessibleDescription(/user:rename/);
+    expect(legacy).toHaveAccessibleDescription(/Edit the user/);
+  });
+
+  it("an admin edits another user from the name or the pencil, never their own row", async () => {
+    await stubApi(base);
+    show();
+    await screen.findByText("bob@example.com");
+    expect(within(rowOf("bob@example.com")).getByRole("link", { name: "bob@example.com" })).toHaveAttribute("href", "/users/2");
+    expect(within(rowOf("bob@example.com")).getByRole("button", { name: "Edit bob@example.com" })).toBeEnabled();
+    expect(within(rowOf("ann@example.com")).queryByRole("link")).toBeNull();
+    expect(within(rowOf("ann@example.com")).queryByRole("button", { name: /^Edit / })).toBeNull();
+  });
+
+  it("a session that is not an admin gets no edit link, even with the leaves", async () => {
+    await stubApi(base, [...ALL_LEAVES]);
+    show();
+    await screen.findByText("bob@example.com");
+    expect(screen.queryByRole("link", { name: "bob@example.com" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit bob@example.com" })).toBeNull();
+    // With no Edit user page, the reason names the CLI.
+    expect(within(rowOf("legacy")).getByRole("button", { name: "Send a password reset link" })).toHaveAccessibleDescription(/user:rename/);
   });
 
   it("disables resend and reset while the account is inactive", async () => {
@@ -370,11 +390,11 @@ describe("Users: the page for each of the leaves admin.users and admin.users.inv
 describe("Users: layout and wording", () => {
   const slots = (name: string) => rowOf(name).querySelectorAll("[data-slot]").length;
 
-  it("every row has the same three action slots, so icons do not move", async () => {
+  it("every row has the same four action slots, so icons do not move", async () => {
     await stubApi(base);
     show();
     await screen.findByText("bob@example.com");
-    expect(["bob@example.com", "cy@example.com", "ed@example.com", "legacy"].map(slots)).toEqual([3, 3, 3, 3]);
+    expect(["bob@example.com", "cy@example.com", "ed@example.com", "legacy", "ann@example.com"].map(slots)).toEqual([4, 4, 4, 4, 4]);
   });
 
   it("the role of an invited row shows and does not change; the select column has no header text", async () => {

@@ -150,6 +150,9 @@ export async function stubApi(answers: Record<string, Answer>, acl: string[] = A
 
 // cleanNotifications: the store is global, and Mantine queues beyond its limit — a test that
 // leaves notifications behind would hide the next test's own.
+/** Everything the shared mutation cache keeps, as text: a password must never be in it (SEC-7). */
+export const mutationCacheText = () => JSON.stringify(queryClient.getMutationCache().getAll().map((m) => m.state));
+
 export function teardown() { endSession(); vi.unstubAllGlobals(); queryClient.clear(); cleanNotifications(); }
 
 /** The providers a screen needs; also a `wrapper` for `render`/`renderHook` (it survives `rerender`). */

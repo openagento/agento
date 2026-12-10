@@ -61,6 +61,7 @@ def web(monkeypatch, tmp_path, live):
     monkeypatch.delenv("AGENTO_PANEL_HOST", raising=False)
     monkeypatch.delenv("AGENTO_APPS_HOST", raising=False)
     api.THROTTLE.clear()
+    api.CONFIRM_THROTTLE.clear()
     return live
 
 

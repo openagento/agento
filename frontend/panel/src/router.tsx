@@ -1,5 +1,5 @@
 import { lazy } from "react";
-import { createBrowserRouter, redirect, type RouteObject } from "react-router";
+import { createBrowserRouter, redirect, ScrollRestoration, type Location, type RouteObject } from "react-router";
 import { boot, getLocale, getUser, onExpired, type PanelModule } from "@agento/api";
 import { ensureCatalog } from "./catalogStore";
 import { MODULES } from "./generated/registry";
@@ -27,6 +27,8 @@ export function moduleRoutes(modules: PanelModule[]): RouteObject[] {
   })));
 }
 
+const byPath = (location: Location) => location.pathname;
+
 export const routes: RouteObject[] = [
   { path: "/login", lazy: async () => ({ Component: (await import("./routes/Login")).Login }) },
   // Public, outside `requireSession`: the mailed links. The loader moves the token out of the address.
@@ -35,13 +37,15 @@ export const routes: RouteObject[] = [
   {
     path: "/",
     loader: requireSession,
-    element: <Shell modules={MODULES} />,
+    // A new page starts at the top; a query change (grid filters, pages) keeps its place.
+    element: <><ScrollRestoration getKey={byPath} /><Shell modules={MODULES} /></>,
     children: [
       { index: true, lazy: async () => ({ Component: (await import("./routes/Home")).Home }) },
       { path: "profile", lazy: async () => ({ Component: (await import("./routes/Profile")).Profile }) },
       { path: "users", lazy: async () => ({ Component: (await import("./routes/Users")).Users }) },
       { path: "users/roles", lazy: async () => ({ Component: (await import("./routes/Users")).Users }) },
       { path: "users/roles/:code", lazy: async () => ({ Component: (await import("./routes/RoleEdit")).RoleEdit }) },
+      { path: "users/:id", lazy: async () => ({ Component: (await import("./routes/UserEdit")).UserEdit }) },
       { path: "admin/jobs", lazy: async () => ({ Component: (await import("./routes/admin/Jobs")).Jobs }) },
       { path: "admin/agents", lazy: async () => ({ Component: (await import("./routes/admin/Agents")).Agents }) },
       { path: "admin/credentials", lazy: async () => ({ Component: (await import("./routes/admin/Credentials")).Credentials }) },

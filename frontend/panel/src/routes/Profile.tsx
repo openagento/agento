@@ -1,7 +1,7 @@
 // The profile page: the panel language and the password of the signed-in account. The language
 // form is the one the profile dialog had; its save state lives in `catalogStore`, so it survives
 // a visit to another screen.
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Alert } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { apiFetch, errorCode, useErrorText, useMutation, useSession, useSessionLocale } from "@agento/api";
@@ -72,8 +72,19 @@ function PasswordCard() {
   const [next, setNext] = useState("");
   const [again, setAgain] = useState("");
   const [mismatch, setMismatch] = useState(false);
+  const checked = useRef<{ current_password: string; new_password: string } | null>(null);
+  // A change the user left before it was sent is dropped, not sent later.
+  useEffect(() => () => { checked.current = null; }, []);
   const change = useMutation({
-    mutationFn: () => apiFetch("/api/profile/password", { method: "POST", json: { current_password: current, new_password: next } }),
+    // The body is the values checked at submit (a change paused offline never sends a later edit). It
+    // goes in a ref, not in mutate(): the mutation cache keeps its variables, and they hold passwords.
+    mutationFn: () => {
+      const body = checked.current;
+      checked.current = null;
+      // Left the form before the request went out (paused offline): send nothing, ever.
+      if (!body) throw new Error("not sent");
+      return apiFetch("/api/profile/password", { method: "POST", json: body });
+    },
     onSuccess: () => notifications.show({ message: t("profile.password.changed") }),
     // A password never stays in a field after a try; after a wrong current password the new ones
     // stay, so the user fixes one field.
@@ -85,7 +96,9 @@ function PasswordCard() {
 
   const submit = () => {
     setMismatch(next !== again);
-    if (next === again) change.mutate();
+    if (next !== again) return;
+    checked.current = { current_password: current, new_password: next };
+    change.mutate();
   };
   // A wrong current password belongs to its field: the error sits there and the field has focus.
   const wrong = errorCode(change.error) === "PASSWORD_WRONG";
