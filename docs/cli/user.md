@@ -18,7 +18,8 @@ Shortcuts: `us:cr`, `us:li`, `us:sr`, `us:de`, `us:ac`, `us:pa`, `us:re`.
 
 A username is lower case and matches `^[a-z0-9][a-z0-9._@+-]{0,190}$`: an e-mail address, or an older plain
 name such as `admin`. An older name can sign in and change its password, but it has no password reset and no
-invitation until `user:rename` gives it an e-mail address.
+invitation until `user:rename`, or an admin on the panel's Edit user page, gives it an e-mail address.
+An admin renames another user in the panel too, confirmed with their own password (DECISIONS.md D-ACCOUNT-6).
 
 `user:set-role` and `user:deactivate` refuse to remove the last active administrator who has a password
 (`LAST_ADMIN`). A password has 12 to 1024 characters. A role is

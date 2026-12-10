@@ -1,4 +1,4 @@
-"""Account flows: change own password, reset by e-mail, invite, bulk role, rename.
+"""Account flows: change own password, reset by e-mail, invite, bulk role, admin edit, rename.
 
 Each flow is ONE transaction that holds the user row lock (SEC-7): the token check, the
 eligibility check, the write and the session revoke all happen under it. A token is 256 bits;
@@ -34,6 +34,7 @@ from .accounts import (
     _admin_only,
     _can_assign,
     _check_actor,
+    _check_mailbox_name,
     _check_role,
     _delete_tokens,
     _ensure_admin_remains,
@@ -41,13 +42,14 @@ from .accounts import (
     _in_transaction,
     _lock_actor_and,
     _lock_users,
+    _rename,
     _require_assign,
     _require_target,
     _revoke_launches,
     _revoke_sessions,
+    _verify_own_password,
     _write_password,
 )
-from .passwords import verify_password
 from .sessions import Session, _insert_session
 
 RESET_TTL_SECONDS = 3600
@@ -471,9 +473,7 @@ def change_password(conn, user_id: int, session_id: str, current: str, new: str)
                     " AND expires_at > NOW()", (session_id, user_id))
         if not row or not row["is_active"] or not cur.fetchone():
             raise AccessError("not allowed", code="FORBIDDEN")
-        cur.execute("SELECT password_hash FROM `user` WHERE id = %s", (user_id,))
-        if not verify_password(current if isinstance(current, str) else "", cur.fetchone()["password_hash"]):
-            raise AccessError("the current password is wrong", code="PASSWORD_WRONG")
+        _verify_own_password(cur, user_id, current)
         _write_password(cur, user_id, new_hash)
         cur.execute("UPDATE session SET revoked_at = NOW() WHERE user_id = %s AND id <> %s"
                     " AND revoked_at IS NULL", (user_id, session_id))
@@ -543,10 +543,21 @@ def bulk_set_role(conn, ids: list[int], role: str, *, actor: Actor) -> list[dict
     return results
 
 
+def edit_user(conn, user_id: int, *, actor: Actor, **fields) -> tuple[bool, accounts.User]:
+    """An admin edit from the panel (``accounts.update_user``), with one audit line for each name or
+    password it changed (DECISIONS.md D-ACCOUNT-6). Returns (the user's sessions ended, the user)."""
+    renamed, password_set, user = accounts.update_user(conn, user_id, actor=actor, **fields)
+    if renamed:
+        _audit("user_renamed", user_id, actor)
+    if password_set:
+        _audit("password_set_by_admin", user_id, actor)
+    return renamed or password_set or fields.get("role") is not None or fields.get("active") is False, user
+
+
 def rename_user(conn, old: str, new: str) -> None:
-    """An operator write (CLI). The new name is one mailbox. Sessions and tokens of the account end."""
-    if not isinstance(new, str) or not USERNAME_RE.fullmatch(new) or not mail.valid_mailbox(new):
-        raise AccessError("use one e-mail address", code="USERNAME_INVALID")
+    """An operator write (CLI). The new name is one mailbox. Sessions and tokens of the account end,
+    also when the name does not change."""
+    _check_mailbox_name(new)
 
     def work(cur):
         cur.execute("SELECT id FROM `user` WHERE username = %s", (old,))
@@ -556,12 +567,10 @@ def rename_user(conn, old: str, new: str) -> None:
         _check_actor(cur, _lock_users(cur, "id = %s", (found["id"],)), None, "")
         if _account_name(cur, found["id"]) != old:  # renamed or removed since the lookup (SEC-7)
             raise AccessError("user not found", code="USER_NOT_FOUND")
-        try:
-            cur.execute("UPDATE `user` SET username = %s WHERE id = %s", (new, found["id"]))
-        except pymysql.err.IntegrityError:
-            raise AccessError("username already exists", code="USERNAME_TAKEN") from None
+        _rename(cur, found["id"], new)
         _revoke_sessions(cur, found["id"])
         _revoke_launches(cur, found["id"])
         _delete_tokens(cur, found["id"])
+        return found["id"]
 
-    _in_transaction(conn, work)
+    _audit("user_renamed", _in_transaction(conn, work), None)

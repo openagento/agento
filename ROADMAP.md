@@ -581,6 +581,15 @@ docker compose restart
   `disableClaudeAiConnectors`; only `/etc/claude-code/managed-settings.json` in the image holds
   against an agent that can edit its own HOME settings.
 
+### ⚪ Edit user follow-ups (raised during the Edit user page, DECISIONS.md D-ACCOUNT-6)
+
+- **Own rename in the panel.** The own login name changes only with the CLI `user:rename`. A Profile
+  field would need the same password confirmation and a fresh session after it.
+- **Confirmation for the list's role and activation changes.** The Users list changes a role or
+  deactivates a user with no password confirmation; the Edit user page confirms every change. The owner
+  decides whether the list asks too.
+- **Another user's panel language.** The Edit user page has no `ui_locale` field.
+
 ### ⚪ Kit `.ag-menu` twin (raised during the panel row-menu work)
 
 `RowMenu` (`frontend/packages/ui/src/components/RowMenu.tsx`) is panel-only, like the chat components:
@@ -599,7 +608,7 @@ block and a parity pair (UI-2, UI-3). Cutting a kit version for it is the owner'
 | `agento admin` TUI (deprecated: use the admin panel; the CLI commands stay) | `framework/admin/{app.py,screens/,widgets/,styles/}`, `AdminCommand`, the `textual` dependency | after v1.0.0. Delete them and `docs/cli/admin.md`. `framework/admin/data.py` stays: `web` uses it (`web/admin_api.py`, `web/api.py`) |
 | `workspace:ssh-purge` command (+ its `wo:sp` shortcut) | `workspace_build/src/commands/ssh_purge.py`, `workspace_build/di.json` | every deployment has upgraded past the release that stopped writing `ssh_private_key` to disk and has run the sweep once. Nothing on this code writes a key file, so the command then has nothing to find. Delete the command, its `di.json` entry, its tests, and the doc sections in `docs/cli/workspace-build.md` / `docs/cli/README.md` / `docs/config/identity.md`; keep `find_private_keys` only if `workspace:build`'s own legacy pruning still uses it |
 | `app_monitor/alerts/smtp_*` (host, port, user, password, from, tls) and the `legacy_paths` key of `system.json` | `modules/app_monitor/system.json`, `modules/app_monitor/config.json`, `modules/core/system.json`, `framework/mail.py` (`_legacy_value`, `Relay.legacy`), `framework/module_validator.py` (`_legacy_paths_errors`) | one release after the one that ships `framework/mail.py`. Alerts then read `core/smtp_*` only. Delete the legacy fields, `legacy_paths`, its validator check and tests (`test_module_validator_legacy_paths.py`, `TestRelaySelection`, `TestAlertTransport`), and the deprecation text in `modules/app_monitor/README.md` and `docs/config/core-config-data.md`. |
-| `password` field on `POST /api/admin/users` and `PATCH /api/admin/users/<id>` (deprecated: an admin never knows a password; use invite and the reset link; CLI `user:password` stays) | `web/api.py` (`admin_create_user`, `admin_update_user`), `framework/access/accounts.py` (`create_user`, `update_user`, `set_password` `password` arguments used by the routes), their tests, the REST notes in `docs/architecture/panel.md` | one release after the one that ships account management. The owner may remove it at once. Delete the field from both routes (a `password` key then gives `INVALID_REQUEST`) and keep the CLI path |
+| `password` field on `POST /api/admin/users` (deprecated: use invite and the reset link; CLI `user:password` stays; the `PATCH` keeps `password` for the Edit user page, DECISIONS.md D-ACCOUNT-6) | `web/api.py` (`admin_create_user`), `framework/access/accounts.py` (`create_user` `password` argument used by the route), its tests, the REST notes in `docs/architecture/panel.md` | one release after the one that ships account management. The owner may remove it at once. Delete the field from the route (a `password` key then gives `INVALID_REQUEST`) and keep the CLI path |
 
 ### Deprecation removals still open from v0.16
 

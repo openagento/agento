@@ -576,7 +576,9 @@ def test_a_password_change_a_cli_password_a_rename_and_deactivation_kill_tokens(
         lambda u: accounts.set_password(conn, u.id, OTHER),
         lambda u: account_flows.rename_user(conn, u.username, "renamed-" + u.username),
         lambda u: accounts.set_active(conn, u.id, False),
-        lambda u: accounts.update_user(conn, u.id, password=OTHER, actor=actor(boss)),
+        lambda u: accounts.update_user(conn, u.id, password=OTHER, current_password=PASSWORD, actor=actor(boss)),
+        lambda u: accounts.update_user(conn, u.id, username="r" + u.username, current_password=PASSWORD,
+                                       actor=actor(boss)),
     ):
         user = accounts.create_user(conn, f"u{id(action)}@example.com", "user", PASSWORD)
         account_flows.send_reset(conn, user.id, actor=actor(boss), panel_origin=ORIGIN)
@@ -696,6 +698,158 @@ def test_rename_refuses_a_taken_or_missing_name(conn):
         assert caught.value.code == code
 
 
+# --- an admin edits another user (D-ACCOUNT-6) -------------------------------------------------------
+
+@pytest.mark.parametrize(("field", "login", "event"), [
+    ({"username": "robert@example.com"}, ("robert@example.com", PASSWORD), "user_renamed"),
+    ({"password": OTHER}, ("bob@example.com", OTHER), "password_set_by_admin"),
+])
+def test_an_admin_renames_or_sets_a_password_with_their_own_password(conn, audit, field, login, event):
+    boss = admin(conn)
+    mine, _ = sessions.create_session(conn, boss)
+    user = accounts.create_user(conn, "bob@example.com", "user", PASSWORD)
+    sessions.create_session(conn, user)
+    account_flows.send_reset(conn, user.id, actor=actor(boss), panel_origin=ORIGIN)
+    link = last_token("bob@example.com")
+    audit.clear()
+    signed_out, edited = account_flows.edit_user(conn, user.id, actor=(boss.id, "admin", mine.id),
+                                                 current_password=PASSWORD, **field)
+    assert signed_out is True and edited.username == login[0]
+    assert accounts.authenticate(conn, *login) is not None
+    assert live_sessions(conn, user.id) == 0 and tokens(conn, user.id) == 0
+    assert live_sessions(conn, boss.id) == 1  # the admin's own session stays
+    with pytest.raises(AccessError):
+        account_flows.confirm_reset(conn, link, "a third long password")
+    assert audit == [{"event": event, "user_id": user.id, "actor_user_id": boss.id}]
+
+
+def test_a_password_set_on_a_pending_invite_ends_the_invite_link(conn):
+    boss = admin(conn)
+    user, token = invited(conn, boss=boss)
+    account_flows.edit_user(conn, user.id, actor=actor(boss), password=OTHER, current_password=PASSWORD)
+    assert accounts.authenticate(conn, "new@example.com", OTHER) is not None
+    assert tokens(conn, user.id) == 0
+    with pytest.raises(AccessError) as caught:
+        account_flows.accept_invite(conn, token, PASSWORD)
+    assert caught.value.code == "TOKEN_INVALID"
+
+
+def test_both_at_once_write_two_audit_lines(conn, audit):
+    boss = admin(conn)
+    user = accounts.create_user(conn, "bob@example.com", "user", PASSWORD)
+    account_flows.edit_user(conn, user.id, actor=actor(boss), username="robert@example.com", password=OTHER,
+                            current_password=PASSWORD)
+    assert accounts.authenticate(conn, "robert@example.com", OTHER) is not None
+    assert [e["event"] for e in audit] == ["user_renamed", "password_set_by_admin"]
+
+
+@pytest.mark.parametrize(("field", "given", "code"), [
+    ({"username": "legacy"}, None, "PASSWORD_WRONG"),
+    ({"username": "legacy"}, "wrong password", "PASSWORD_WRONG"),
+    ({"password": "short"}, None, "PASSWORD_WRONG"),
+    ({"password": "short"}, "wrong password", "PASSWORD_WRONG"),
+])
+def test_the_new_values_are_judged_only_after_the_admin_is_confirmed(conn, field, given, code):
+    boss = admin(conn)
+    user = accounts.create_user(conn, "bob@example.com", "user", PASSWORD)
+    with pytest.raises(AccessError) as caught:
+        account_flows.edit_user(conn, user.id, actor=actor(boss), current_password=given, **field)
+    assert caught.value.code == code
+
+
+@pytest.mark.parametrize("given", [None, "", "wrong password", 7])
+@pytest.mark.parametrize("field", [{"username": "robert@example.com"}, {"password": OTHER}])
+def test_a_missing_or_wrong_own_password_changes_nothing(conn, audit, given, field):
+    boss = admin(conn)
+    user = accounts.create_user(conn, "bob@example.com", "user", PASSWORD)
+    sessions.create_session(conn, user)
+    with pytest.raises(AccessError) as caught:
+        account_flows.edit_user(conn, user.id, actor=actor(boss), current_password=given, **field)
+    assert caught.value.code == "PASSWORD_WRONG"
+    assert accounts.authenticate(conn, "bob@example.com", PASSWORD) is not None
+    assert live_sessions(conn, user.id) == 1 and audit == []
+
+
+def test_a_wrong_own_password_on_a_role_change_is_refused_too(conn):
+    boss = admin(conn)
+    user = accounts.create_user(conn, "bob@example.com", "user", PASSWORD)
+    with pytest.raises(AccessError) as caught:
+        account_flows.edit_user(conn, user.id, actor=actor(boss), role="admin", current_password="wrong password")
+    assert caught.value.code == "PASSWORD_WRONG" and accounts.get_user(conn, user.id).role == "user"
+
+
+def test_the_own_account_is_edited_on_the_profile_page(conn):
+    boss = admin(conn)
+    for field in ({"username": "boss@example.com"}, {"password": OTHER}):
+        with pytest.raises(AccessError) as caught:
+            account_flows.edit_user(conn, boss.id, actor=actor(boss), current_password=PASSWORD, **field)
+        assert caught.value.code == "SELF_EDIT"
+    assert accounts.authenticate(conn, ROOT, PASSWORD) is not None
+
+
+def test_only_an_admin_renames_or_sets_a_password(conn):
+    admin(conn)
+    accounts.create_role(conn, "support", "Support")
+    accounts.set_role_grants(conn, "support", tools=[], operations=["admin.users.edit"])
+    editor = accounts.create_user(conn, "ed@example.com", "support", PASSWORD)
+    user = accounts.create_user(conn, "bob@example.com", "user", PASSWORD)
+    # The same editor may change a role it may give: only the name and the password are admin-only.
+    account_flows.edit_user(conn, user.id, actor=actor(editor), role="support")
+    assert accounts.get_user(conn, user.id).role == "support"
+    for field in ({"username": "robert@example.com"}, {"password": OTHER}, {"username": "legacy"}):
+        with pytest.raises(AccessError) as caught:
+            account_flows.edit_user(conn, user.id, actor=actor(editor), current_password=PASSWORD, **field)
+        assert caught.value.code == "FORBIDDEN"
+    assert accounts.authenticate(conn, "bob@example.com", PASSWORD) is not None
+
+
+def test_an_edit_is_all_or_nothing(conn, audit):
+    boss = admin(conn)
+    user = accounts.create_user(conn, "bob@example.com", "user", PASSWORD)
+    sessions.create_session(conn, user)
+    with pytest.raises(AccessError) as caught:  # a valid rename and password, then an unknown role
+        account_flows.edit_user(conn, user.id, actor=actor(boss), username="robert@example.com", password=OTHER,
+                                role="nope", current_password=PASSWORD)
+    assert caught.value.code == "ROLE_UNKNOWN"
+    assert accounts.authenticate(conn, "bob@example.com", PASSWORD) is not None
+    assert live_sessions(conn, user.id) == 1 and audit == []
+
+
+@pytest.mark.parametrize(("new", "code"), [("ann@example.com", "USERNAME_TAKEN"), ("plain", "USERNAME_INVALID"),
+                                           ("A@example.com", "USERNAME_INVALID")])
+def test_a_rename_refuses_a_taken_or_bad_name(conn, new, code):
+    boss = admin(conn)
+    accounts.create_user(conn, "ann@example.com", "user", PASSWORD)
+    user = accounts.create_user(conn, "bob@example.com", "user", PASSWORD)
+    with pytest.raises(AccessError) as caught:
+        account_flows.edit_user(conn, user.id, actor=actor(boss), username=new, current_password=PASSWORD)
+    assert caught.value.code == code
+
+
+def test_a_rename_ends_the_links_mailed_to_the_old_name(conn):
+    boss = admin(conn)
+    user, token = invited(conn, boss=boss)
+    _, edited = account_flows.edit_user(conn, user.id, actor=actor(boss), username="other@example.com",
+                                        current_password=PASSWORD)
+    assert edited.invite_status == "expired"  # as the Users list says: pending, its link ended
+    with pytest.raises(AccessError):
+        account_flows.accept_invite(conn, token, PASSWORD)
+
+
+def test_the_same_name_is_no_change_in_the_panel_and_a_revocation_in_the_cli(conn, audit):
+    boss = admin(conn)
+    user = accounts.create_user(conn, "bob@example.com", "user", PASSWORD)
+    sessions.create_session(conn, user)
+    account_flows.send_reset(conn, user.id, actor=actor(boss), panel_origin=ORIGIN)
+    audit.clear()
+    assert account_flows.edit_user(conn, user.id, actor=actor(boss), username="bob@example.com",
+                                   current_password=PASSWORD)[0] is False
+    assert live_sessions(conn, user.id) == 1 and tokens(conn, user.id) == 1 and audit == []
+    account_flows.rename_user(conn, "bob@example.com", "bob@example.com")
+    assert live_sessions(conn, user.id) == 0 and tokens(conn, user.id) == 0
+    assert audit == [{"event": "user_renamed", "user_id": user.id, "actor_user_id": None}]
+
+
 # --- the log -----------------------------------------------------------------------------------------
 
 def test_the_audit_lines_hold_no_address_token_or_password(conn, audit):
@@ -736,7 +890,7 @@ def test_a_rename_between_the_lookup_and_the_lock_mails_nobody(conn, monkeypatch
 def test_a_logout_waits_for_a_password_change_that_holds_the_user_lock(conn, monkeypatch):
     user = accounts.create_user(conn, "alice@example.com", "user", PASSWORD)
     here, _ = sessions.create_session(conn, user)
-    real = account_flows.verify_password
+    real = accounts.verify_password
     seen = {}
 
     def verify_then_race_a_logout(*args):
@@ -754,7 +908,7 @@ def test_a_logout_waits_for_a_password_change_that_holds_the_user_lock(conn, mon
         seen["early"] = seen["done"].wait(1.0)  # the change still holds the lock: the logout must wait
         return real(*args)
 
-    monkeypatch.setattr(account_flows, "verify_password", verify_then_race_a_logout)
+    monkeypatch.setattr(accounts, "verify_password", verify_then_race_a_logout)
     account_flows.change_password(conn, user.id, here.id, PASSWORD, OTHER)
     seen["thread"].join(20)
     assert seen["early"] is False
@@ -1359,8 +1513,10 @@ def _can_read(conn, token):
     return launches.authorize_files(conn, [token], "lapp", "v-1")
 
 
-@pytest.mark.parametrize("flow", ["confirm_reset", "change_password", "rename", "set_password"])
+@pytest.mark.parametrize("flow", ["confirm_reset", "change_password", "rename", "set_password", "same_name_rename",
+                                  "admin_rename", "admin_password"])
 def test_a_launch_issued_before_a_credential_change_loses_file_access(conn, flow):
+    boss = admin(conn)
     user = accounts.create_user(conn, "alice@example.com", "user", PASSWORD)
     here, _ = sessions.create_session(conn, user)
     token, ws = _launch(conn, user.id, "Q")
@@ -1373,6 +1529,13 @@ def test_a_launch_issued_before_a_credential_change_loses_file_access(conn, flow
             account_flows.change_password(conn, user.id, here.id, PASSWORD, OTHER)
         elif flow == "rename":
             account_flows.rename_user(conn, "alice@example.com", "alice2@example.com")
+        elif flow == "same_name_rename":
+            account_flows.rename_user(conn, "alice@example.com", "alice@example.com")
+        elif flow == "admin_rename":
+            account_flows.edit_user(conn, user.id, actor=actor(boss), username="alice2@example.com",
+                                    current_password=PASSWORD)
+        elif flow == "admin_password":
+            account_flows.edit_user(conn, user.id, actor=actor(boss), password=OTHER, current_password=PASSWORD)
         else:
             accounts.set_password(conn, user.id, OTHER)
         assert _can_read(conn, token) is False

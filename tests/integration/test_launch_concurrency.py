@@ -161,12 +161,19 @@ def test_update_user_applies_every_field_or_none(conn):
     accounts.create_user(conn, "root2", "admin", PASSWORD)  # the last usable admin cannot demote itself
     alice = accounts.create_user(conn, "alice", "user", PASSWORD)
     with pytest.raises(accounts.AccessError):
-        accounts.update_user(conn, alice.id, role="admin", password="short", actor=(admin.id, "admin"))
+        accounts.update_user(conn, alice.id, role="admin", password="short", current_password=PASSWORD,
+                             actor=(admin.id, "admin"))
     assert accounts.get_user(conn, alice.id).role == "user"
-    # Self-demotion with a password change: one transaction, so both land (no partial commit, no 403).
-    accounts.update_user(conn, admin.id, role="user", password="another long password", actor=(admin.id, "admin"))
-    assert accounts.get_user(conn, admin.id).role == "user"
-    assert accounts.authenticate(conn, "root", "another long password") is not None
+    # Self-demotion with a password change is refused (SELF_EDIT): the role does not land alone.
+    with pytest.raises(accounts.AccessError):
+        accounts.update_user(conn, admin.id, role="user", password="another long password", current_password=PASSWORD,
+                             actor=(admin.id, "admin"))
+    assert accounts.get_user(conn, admin.id).role == "admin"
+    # A role and a password together: one transaction, so both land.
+    accounts.update_user(conn, alice.id, role="admin", password="another long password", current_password=PASSWORD,
+                         actor=(admin.id, "admin"))
+    assert accounts.get_user(conn, alice.id).role == "admin"
+    assert accounts.authenticate(conn, "alice", "another long password") is not None
 
 
 def test_update_user_by_an_actor_demoted_concurrently_changes_nothing(conn):

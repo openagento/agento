@@ -100,7 +100,7 @@ def test_admin_user_management(web, monkeypatch):
     sign_in_as(monkeypatch, ADMIN)
     created = accounts.User(id=9, username="bob", role="user", is_active=True)
     create = MagicMock(return_value=created)
-    update = MagicMock()
+    update = MagicMock(return_value=(False, True, USER))
     monkeypatch.setattr(accounts, "create_user", create)
     monkeypatch.setattr(accounts, "update_user", update)
     monkeypatch.setattr(accounts, "get_user", lambda conn, uid: created)
@@ -108,9 +108,15 @@ def test_admin_user_management(web, monkeypatch):
     r = _call(web, "POST", "/api/admin/users", {"username": "bob", "role": "user", "password": "correct horse battery"})
     assert r.status_code == 201 and r.json()["username"] == "bob"
     assert create.call_args.kwargs["actor"] == ADMIN_ACTOR
-    assert _call(web, "PATCH", "/api/admin/users/9", {"role": "admin", "password": "x" * 12}).status_code == 200
+    patch = {"role": "admin", "password": "x" * 12, "username": "bob@example.com", "current_password": "mine"}
+    monkeypatch.setattr(accounts, "get_user", MagicMock(side_effect=AssertionError("no read after the commit")))
+    answer = _call(web, "PATCH", "/api/admin/users/9", patch)
+    assert answer.status_code == 200 and answer.json()["signed_out"] is True  # the panel says so only then
+    assert answer.json()["username"] == USER.username  # the row the write returned
     assert update.call_count == 1  # every field in one service call: one transaction
-    assert update.call_args.kwargs == {"role": "admin", "active": None, "password": "x" * 12, "actor": ADMIN_ACTOR}
+    assert update.call_args.kwargs == {"role": "admin", "active": None, "password": "x" * 12,
+                                       "username": "bob@example.com", "current_password": "mine",
+                                       "actor": ADMIN_ACTOR}
     from agento.framework.access import account_flows
 
     monkeypatch.setattr(account_flows, "reset_flags", lambda conn, users: {ADMIN.id: True})
@@ -123,6 +129,39 @@ def test_admin_write_refused_by_the_service_is_403(web, monkeypatch):
     sign_in_as(monkeypatch, ADMIN)
     monkeypatch.setattr(accounts, "update_user", MagicMock(side_effect=accounts.AccessError("not allowed")))
     assert _call(web, "PATCH", "/api/admin/users/9", {"role": "user"}).status_code == 403
+
+
+WRONG = accounts.AccessError("the current password is wrong", code="PASSWORD_WRONG")
+
+
+def test_a_wrong_own_password_is_400_and_throttled(web, monkeypatch):
+    sign_in_as(monkeypatch, ADMIN)
+    monkeypatch.setattr(accounts, "update_user", MagicMock(side_effect=WRONG))
+    for _ in range(api.CONFIRM_THROTTLE.LIMIT):
+        r = _call(web, "PATCH", "/api/admin/users/9", {"password": "x" * 12})
+        assert (r.status_code, r.json()["code"]) == (400, "PASSWORD_WRONG")
+    r = _call(web, "PATCH", "/api/admin/users/9", {"password": "x" * 12, "current_password": "right"})
+    assert (r.status_code, r.json()["code"]) == (429, "AUTH_THROTTLED")
+
+
+def test_a_list_patch_neither_counts_nor_clears_the_confirmation_budget(web, monkeypatch):
+    sign_in_as(monkeypatch, ADMIN)
+    monkeypatch.setattr(accounts, "update_user", MagicMock(side_effect=WRONG))
+    for _ in range(api.CONFIRM_THROTTLE.LIMIT - 1):
+        _call(web, "PATCH", "/api/admin/users/9", {"username": "a@example.com", "current_password": "no"})
+    monkeypatch.setattr(accounts, "update_user", MagicMock(return_value=(False, False, USER)))
+    for body in ({"role": "user"}, {"is_active": True}):
+        assert _call(web, "PATCH", "/api/admin/users/9", body).status_code == 200
+    assert api.CONFIRM_THROTTLE.attempt("password:1")  # one left: the list PATCHes did not clear it
+    assert not api.CONFIRM_THROTTLE.attempt("password:1")
+
+
+@pytest.mark.parametrize("body", [{"username": 7}, {"current_password": None, "role": "user"}, {"password": []}])
+def test_admin_patch_refuses_a_field_of_the_wrong_type(web, monkeypatch, body):
+    sign_in_as(monkeypatch, ADMIN)
+    monkeypatch.setattr(accounts, "update_user", MagicMock(side_effect=AssertionError("must not be called")))
+    r = _call(web, "PATCH", "/api/admin/users/9", body)
+    assert (r.status_code, r.json()["code"]) == (400, "INVALID_REQUEST")
 
 
 SUPPORT = {"code": "support", "label": "Support", "builtin": False, "users": 0, "scopes": 1}

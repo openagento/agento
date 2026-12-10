@@ -227,6 +227,34 @@ def _check_username(username: str) -> None:
         raise AccessError(f"username must match {USERNAME_RE.pattern}", code="USERNAME_INVALID")
 
 
+def _check_mailbox_name(username: object) -> None:
+    """A new login name is one e-mail address (DECISIONS.md D-ACCOUNT-1): rename by an admin or the CLI."""
+    from .. import mail  # here: mail imports bootstrap, which imports this module
+    if not isinstance(username, str) or not USERNAME_RE.fullmatch(username) or not mail.valid_mailbox(username):
+        raise AccessError("use one e-mail address", code="USERNAME_INVALID")
+
+
+def _rename(cur, user_id: int, username: str) -> bool:
+    """Write the new name of a locked account. False when it is already the name: nothing to write."""
+    cur.execute("SELECT username FROM `user` WHERE id = %s FOR UPDATE", (user_id,))
+    if cur.fetchone()["username"] == username:
+        return False
+    try:
+        cur.execute("UPDATE `user` SET username = %s WHERE id = %s", (username, user_id))
+    except pymysql.err.IntegrityError:
+        raise AccessError("username already exists", code="USERNAME_TAKEN") from None
+    return True
+
+
+def _verify_own_password(cur, user_id: int, given: object) -> None:
+    """The account's own password, checked on its locked row: the change of the own password and the
+    confirmation of an admin edit (DECISIONS.md D-ACCOUNT-6)."""
+    cur.execute("SELECT password_hash FROM `user` WHERE id = %s", (user_id,))
+    row = cur.fetchone()
+    if not verify_password(given if isinstance(given, str) else "", row["password_hash"] if row else None):
+        raise AccessError("the current password is wrong", code="PASSWORD_WRONG")
+
+
 def _check_role(cur, role: str) -> None:
     """Inside the writer's transaction; the FK is the backstop for a role deleted after this."""
     if isinstance(role, str) and ROLE_CODE_RE.fullmatch(role):
@@ -332,16 +360,37 @@ def _require_target(locked: dict[int, dict], user_id: int) -> dict:
 
 
 def update_user(conn, user_id: int, *, role: str | None = None, active: bool | None = None,
-                password: str | None = None, actor: Actor | None = None) -> None:
-    """Apply every given field in one transaction: all of them or none."""
+                password: str | None = None, username: str | None = None, current_password: str | None = None,
+                actor: Actor | None = None) -> tuple[bool, bool, User]:
+    """Apply every given field in one transaction: all of them or none. A new name or password needs an
+    admin actor who types their own password (``current_password``, DECISIONS.md D-ACCOUNT-6): whoever holds
+    an account's password or mailbox holds its per-user rights, which no role check bounds.
+    Returns ``(renamed, password_set, the user as written)``: read in the same transaction, so a revoke
+    that runs after the commit cannot turn a done edit into an error."""
     if active is not None and not isinstance(active, bool):
         raise AccessError("is_active must be a boolean", code="INVALID_REQUEST")
-    password_hash = _hash(password) if password is not None else None
+    takeover = username is not None or password is not None
+    # The new values are checked (and the password hashed, which is slow) outside the locks, but a refusal
+    # waits until the actor is authorized and confirmed: no answer about the new values before that.
+    refusal, password_hash = None, None
+    try:
+        if username is not None:
+            _check_mailbox_name(username)
+        password_hash = _hash(password) if password is not None else None
+    except AccessError as exc:
+        refusal = exc
 
     def work(cur):
         locked = _lock_actor_and(cur, actor, user_id, admins=True, leaf="admin.users.edit")
-        if _require_target(locked, user_id)["role"] == "admin":
+        if _require_target(locked, user_id)["role"] == "admin" or takeover:
             _admin_only(actor)
+        if actor is not None and (takeover or current_password is not None):
+            _verify_own_password(cur, actor[0], current_password)
+        if takeover and actor is not None and actor[0] == user_id:
+            raise AccessError("change your own account on the profile page", code="SELF_EDIT")
+        if refusal is not None:
+            raise refusal
+        renamed = username is not None and _rename(cur, user_id, username)
         if (role is not None and role != "admin") or active is False:
             _ensure_admin_remains(locked, {user_id})
         if role is not None:
@@ -355,13 +404,16 @@ def update_user(conn, user_id: int, *, role: str | None = None, active: bool | N
             cur.execute("UPDATE `user` SET is_active = %s WHERE id = %s", (1 if active else 0, user_id))
         if password_hash is not None:
             _write_password(cur, user_id, password_hash)
-        if role is not None or active is False or password_hash is not None:
+        if role is not None or active is False or password_hash is not None or renamed:
             _revoke_sessions(cur, user_id)
             _revoke_launches(cur, user_id)  # a miniapp launch is a bearer too (SEC-7)
-        if active is False:
+        if active is False or renamed:  # a link mailed to the old name must not work (SEC-7)
             _delete_tokens(cur, user_id)
+        cur.execute(f"SELECT {_USER_COLUMNS}, {_INVITE_STATUS} AS invite_status FROM `user` u WHERE id = %s",
+                    (user_id,))  # the list's status: a renamed pending invite is "expired" here too
+        return renamed, password_hash is not None, _user(cur.fetchone())
 
-    _in_transaction(conn, work)
+    return _in_transaction(conn, work)
 
 
 def set_ui_locale(conn, user_id: int, tag: str) -> None:
@@ -379,8 +431,9 @@ def set_active(conn, user_id: int, active: bool, *, actor: Actor | None = None) 
     update_user(conn, user_id, active=active, actor=actor)
 
 
-def set_password(conn, user_id: int, password: str, *, actor: Actor | None = None) -> None:
-    update_user(conn, user_id, password=password, actor=actor)
+def set_password(conn, user_id: int, password: str) -> None:
+    """The operator (CLI) sets a password: no actor, so no confirmation."""
+    update_user(conn, user_id, password=password)
 
 
 def grantable_operations() -> dict[str, str]:

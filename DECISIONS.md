@@ -78,7 +78,7 @@ connector tool is `{connector}__{normalized}`, and a `module.json` tool name mus
 
 ---
 
-## 2026-12-03 — Account management (D-ACCOUNT-1 to D-ACCOUNT-5)
+## 2026-12-03 — Account management (D-ACCOUNT-1 to D-ACCOUNT-6)
 
 Owner (2026-12-03) asked for: change own
 password, recover by e-mail, language on a profile page, invite by e-mail, mass set role. The
@@ -94,6 +94,8 @@ entries below are proposals from the grilling session, except D-ACCOUNT-4, which
   the new `USERNAME_RE` is a superset of the old one. It has no reset and no invitation until it is renamed.
 - Why: one field is the login and the mail address, so there is no second identity to keep in sync and no
   unverified e-mail to trust. Change of e-mail in the panel stays a follow-up (ROADMAP.md).
+- **Reversed in part (2026-12-09, D-ACCOUNT-6):** an admin renames another user in the panel. The own name
+  still changes only with the CLI.
 
 ### D-ACCOUNT-2 — SMTP moves to core
 
@@ -141,6 +143,26 @@ this entry. It is listed in [zero-trust.md](docs/architecture/zero-trust.md#know
   release (CODE-5). The panel never sends it: an admin never knows a password and uses invite and the reset link.
   CLI `user:password` stays (bootstrap with no SMTP).
 - ROADMAP.md has the removal row. The owner may remove the field at once.
+- **Reversed in part (2026-12-09, D-ACCOUNT-6):** `password` on `PATCH /api/admin/users/<id>` is no longer
+  deprecated: the panel sends it, confirmed with the admin's own password. Only `password` on the POST
+  create stays deprecated.
+
+### D-ACCOUNT-6 — An admin edits another user, confirmed with their own password
+
+Owner (2026-12-09) asked for an edit of another user's login name and password in the panel, as in
+Magento: the admin types their own password to save.
+
+- `PATCH /api/admin/users/<id>` (leaf `admin.users.edit`) takes `username`, `password`, `role`, `is_active`
+  and `current_password`. A new name or password needs an **admin** actor (a role with the leaf is not
+  enough: whoever holds an account's password or mailbox holds its per-user rights, which no role check
+  bounds, SEC-7) and the actor's own password, checked under the row lock. A `current_password` that is
+  sent is checked also on a role-only edit.
+- The own account is refused (`SELF_EDIT`): the own password changes on the Profile page, with the old one.
+- A rename or a new password ends the user's sessions and miniapp launches; a rename also ends the links
+  mailed to the old name. The same name is no change.
+- Each check of the admin's password counts in one throttle per account (`password:<id>`), shared with the
+  Profile password change, apart from the login throttle (SEC-12).
+- Audit lines `user_renamed` and `password_set_by_admin` (D-ACCOUNT-3 shape: no name, no password).
 
 ---
 
