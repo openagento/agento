@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import {
   apiFetch, LIVE_REFETCH_MS, ApiError, useErrorText, useMutation, useQuery, useQueryClient, useSession, useUploads, type StreamEvent,
@@ -12,7 +12,7 @@ import {
 import {
   DAY_GROUPS, dayGroup, inFlight, jobTree, turnState, type JobNode, type Message, type Thread, type ThreadDetail, type ToolRisk,
 } from "./model";
-import { buildItems, findTurn, isSubagent, turns, type Item, type Shown, type Tool, type Turn } from "./timeline";
+import { buildItems, findTurn, isSubagent, revealFirstNew, timelineRows, turns, type Item, type Shown, type Tool, type Turn } from "./timeline";
 import { duration, useToolSummary, type Summarize } from "./tools";
 import { fetchPage, fetchThread, messagesKey, threadKey, useConversation } from "./useConversation";
 
@@ -427,24 +427,48 @@ function subagentView(turn: Turn, ctx: Ctx, orphan = false) {
   );
 }
 
-/** The incoming message a channel run answers: its source and reference; the trigger text
- *  only for a reader with run details (the server sends `prompt` to that reader alone). */
-function triggerView(turn: Turn, detail: ThreadDetail, ctx: Ctx) {
+/** The trigger text of a turn whose `run.started` is loaded: its own, else `run.finished`'s. */
+const promptOf = (turn: Turn) => {
+  const prompt = turn.first && (turn.first.prompt ?? turn.finished?.prompt);
+  return typeof prompt === "string" ? prompt : undefined;
+};
+
+/** A turn whose `run.started` is on an older page (or gone) says so: a trigger header there
+ *  would look like the start of the run. */
+function runStartView(turn: Turn, ctx: Ctx, hasOlder: boolean) {
+  const { t } = ctx;
+  return (
+    <li key={`${turn.key}-start`}>
+      <p className="ag-muted">{hasOlder ? t("view.run_start.not_loaded") : t("view.run_start.unavailable")}</p>
+      {earlierView(turn, ctx)}
+    </li>
+  );
+}
+
+const earlierView = (turn: Turn, { t }: Ctx) =>
+  turn.earlier > 0 && <p className="ag-muted">{t("view.earlier_attempts", { count: turn.earlier })}</p>;
+
+/** The incoming message a channel run answers: when the channel asked (`clock`: on its own
+ *  line too), its source and reference; the trigger text only for a reader with run details
+ *  (the server sends `prompt` to that reader alone). */
+function triggerView(turn: Turn, detail: ThreadDetail, ctx: Ctx, clock: boolean) {
   const { t } = ctx;
   const p = turn.first ?? {};
   const from = [String(p.source ?? detail.channel), p.reference_id ?? detail.external_ref].filter(Boolean).join(" · ");
-  const prompt = turn.first?.prompt ?? turn.finished?.prompt;
   // A follow-up (`schedule_followup` or a sub-agent's wake) says what it is; its prompt says why.
   const label = [p.type === "followup" ? t("trigger.followup") : t("trigger.from", { from }),
     p.resume_job_id != null ? t("subagent.resumes", { id: String(p.resume_job_id) }) : null].filter(Boolean).join(" · ");
   return (
     <li key={`${turn.key}-trigger`}>
-      {typeof prompt === "string"
-        ? <ChatMessage author="incoming" label={label} text={prompt} />
-        : <p className="ag-muted">{label}</p>}
+      {clock && <ChatTime value={turn.askedAt} />}
+      <ChatMessage author="incoming" label={label} text={promptOf(turn)} time={turn.askedAt} />
+      {earlierView(turn, ctx)}
     </li>
   );
 }
+
+/** The minute a clock line shows (DayTime has minute precision), or null. */
+const minuteOf = (at: string | null) => (at ? Math.floor(Date.parse(at) / 60000) : null);
 
 function failureView(turn: Turn, ctx: Ctx, onRetry?: () => void) {
   const { t } = ctx;
@@ -505,8 +529,11 @@ export function View({ threadId, job = null }: { threadId: number; job?: number 
   const box = useRef<HTMLDivElement>(null);
   // One staging per pane: the composer and the pane's drop target fill the same list.
   const paneFiles = useUploads(uploadsUrl(threadId), [], "conversation");
-  /** scrollHeight before an older page was merged: the prepend keeps the visible event in place. */
-  const anchor = useRef<number | null>(null);
+  /** The timeline items before an older page was merged; set only when the merge changed the
+   *  view, so its render reveals what it loaded instead of jumping to the bottom. */
+  const shownBefore = useRef<Set<Element> | null>(null);
+  /** The scrollTop that revealing an older page set: its own scroll event decides nothing. */
+  const revealedTop = useRef<number | null>(null);
   const [following, setFollowing] = useState(true);
   const unblock = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/conversation/threads/${threadId}/messages/${id}/unblock`, { method: "POST" }),
@@ -550,20 +577,45 @@ export function View({ threadId, job = null }: { threadId: number; job?: number 
   });
   const older = useMutation({
     mutationFn: () => fetchPage(threadId, store.oldest()),
-    onSuccess: (page) => {
-      anchor.current = box.current?.scrollHeight ?? null;
-      if (!store.merge("older", page.events, page.has_older)) anchor.current = null;
-    },
-    onError: (e) => { if (e instanceof ApiError && e.status === 409) store.merge("older", [], false); },
+    onSuccess: (page) => mergeOlder(page.events, page.has_older),
+    // 409: the older events were removed; there is nothing more to load.
+    onError: (e) => { if (e instanceof ApiError && e.status === 409) mergeOlder([], false); },
   });
+  /** Every store change an older request makes keeps the viewport (the layout effect's older
+   *  branch), never the live jump. */
+  const mergeOlder = (events: StreamEvent[], hasOlder: boolean) => {
+    const version = store.getVersion();
+    shownBefore.current = new Set(box.current ? timelineRows(box.current) : []);
+    store.merge("older", events, hasOlder);
+    if (store.getVersion() === version) shownBefore.current = null;
+  };
 
   const ready = loaded && !messages.isPending && !messages.error;
+  const setFollow = (near: boolean) => {
+    if (near === following) return;
+    if (near) resume();
+    else store.follow(false);
+    setFollowing(near);
+  };
+  /** Follow live output while the reader is near the bottom. */
+  const syncFollow = () => {
+    const el = box.current!;
+    setFollow(el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX);
+  };
+  const setFollowAfterOlder = useEffectEvent(setFollow);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    if (anchor.current !== null) {
-      el.scrollTop += el.scrollHeight - anchor.current;
-      anchor.current = null;
+    // An older page stays where the reader clicked "Load older", at the top: what it loaded
+    // shows from there down (the first new item scrolled into view when it is below the fold).
+    if (shownBefore.current !== null) {
+      const top = el.scrollTop;
+      revealFirstNew(el, shownBefore.current);
+      shownBefore.current = null;
+      revealedTop.current = el.scrollTop === top ? null : el.scrollTop;
+      // Following stays on only while everything still fits: a reader who asked for history
+      // is not pulled away from it (resuming reloads the newest page and drops it).
+      setFollowAfterOlder(el.scrollHeight <= el.clientHeight);
     } else if (following) {
       el.scrollTop = el.scrollHeight;
     }
@@ -574,12 +626,9 @@ export function View({ threadId, job = null }: { threadId: number; job?: number 
   if (messages.error) return <ErrorState message={errorText(messages.error, "error.generic")} onRetry={() => void messages.refetch()} />;
 
   const onScroll = () => {
-    const el = box.current!;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX;
-    if (near === following) return;
-    if (near) resume();
-    else store.follow(false);
-    setFollowing(near);
+    const revealed = revealedTop.current;
+    revealedTop.current = null;
+    if (revealed === null || box.current!.scrollTop !== revealed) syncFollow();
   };
   const jump = () => {
     resume();
@@ -618,10 +667,17 @@ export function View({ threadId, job = null }: { threadId: number; job?: number 
   const list: ReactNode[] = [];
   let askedId: number | null = null;
   let lastRisk: string | null = null;
+  // The minute of the last clock line: a trigger in the same minute as the ask before it
+  // shows no second, identical one (its hover time stays).
+  let lastClock: number | null = null;
+  const pushShown = (i: Shown) => {
+    if (i.type === "user" && i.createdAt) lastClock = minuteOf(i.createdAt);
+    list.push(shownView(i, ctx, i === newestAnswer ? regenAction : undefined)!);
+  };
   for (const item of top) {
     if (item.type !== "turn") {
       if (item.type === "user") askedId = item.messageId;
-      list.push(shownView(item, ctx, item === newestAnswer ? regenAction : undefined)!);
+      pushShown(item);
       continue;
     }
     if (isSubagent(item)) { list.push(<li key={item.key}>{subagentView(item, ctx, true)}</li>); continue; }
@@ -630,8 +686,13 @@ export function View({ threadId, job = null }: { threadId: number; job?: number 
     const warning = riskView(item.key, assessed, t, signature !== null && signature === lastRisk);
     if (signature !== null) lastRisk = signature; // a run with no assessment (an old run) is not compared
     if (warning) list.push(warning);
-    if (channel) list.push(triggerView(item, detail!, ctx));
-    for (const i of item.items) list.push(shownView(i, ctx, i === newestAnswer ? regenAction : undefined)!);
+    if (channel && !item.first) list.push(runStartView(item, ctx, store.hasOlder));
+    else if (channel) {
+      const clock = item.askedAt !== null && minuteOf(item.askedAt) !== lastClock;
+      if (clock) lastClock = minuteOf(item.askedAt);
+      list.push(triggerView(item, detail!, ctx, clock));
+    }
+    for (const i of item.items) pushShown(i);
     if (item.failure && !item.failure.retrying) {
       const id = askedId;
       const retryable = !channel && item === newest && item.failure.failed && !busy && id !== null;
@@ -639,16 +700,28 @@ export function View({ threadId, job = null }: { threadId: number; job?: number 
     }
   }
   const run = detail?.runs[0];
-  const olderButton = store.hasOlder && (
-    <div className="ag-row"><Button variant="subtle" onClick={() => older.mutate()} disabled={older.isPending}>{t("view.load_older")}</Button></div>
-  );
+  // The error shows whatever `hasOlder` says: a 409 sets it false.
+  const olderControls = <>
+    {store.hasOlder && (
+      <div className="ag-row"><Button variant="subtle" onClick={() => older.mutate()} disabled={older.isPending}>{t("view.load_older")}</Button></div>
+    )}
+    {older.error && (
+      <p className="ag-field__error" role="alert">
+        {older.error instanceof ApiError && older.error.status === 409 ? t("view.older_removed") : errorText(older.error, "error.generic")}
+      </p>
+    )}
+  </>;
 
   if (job !== null) {
     const turn = findTurn(top, job);
-    const prompt = turn?.first?.prompt ?? turn?.finished?.prompt;
+    const prompt = turn ? promptOf(turn) : undefined;
     const body = turn ? [
       riskView("job", risk(turn.executionId), t),
-      ...(typeof prompt === "string" ? [<li key="prompt"><ChatMessage author="incoming" label={t("view.task")} text={prompt} /></li>] : []),
+      ...(!turn.first ? [runStartView(turn, ctx, store.hasOlder)]
+        : prompt !== undefined || turn.earlier > 0 ? [<li key="prompt">
+          {prompt !== undefined && <ChatMessage author="incoming" label={t("view.task")} text={prompt} />}
+          {earlierView(turn, ctx)}
+        </li>] : []),
       ...turn.items.map((i) => shownView(i, ctx)),
       ...(turn.failure && !turn.failure.retrying ? [failureView(turn, ctx)] : []),
     ] : [];
@@ -657,7 +730,7 @@ export function View({ threadId, job = null }: { threadId: number; job?: number 
         actions={stream !== "live" && <ConnectionStatus state={stream} />}
         viewportRef={box} onScroll={onScroll}
         footer={<p className="ag-muted">{t("view.read_only_subagent")} <AppLink to={`/conversations/${threadId}`}>{t("view.back")}</AppLink></p>}>
-        {olderButton}
+        {olderControls}
         {turn ? <ChatList>{body}</ChatList> : (
           <EmptyState title={t("view.not_loaded.title")}>{store.hasOlder ? t("view.not_loaded.older") : t("view.not_loaded.gone")}</EmptyState>
         )}
@@ -715,12 +788,7 @@ export function View({ threadId, job = null }: { threadId: number; job?: number 
         : <Composer key={threadId} threadId={threadId} busy={busy} stoppable={stoppable}
             files={paneFiles} onStop={() => stop.mutate()} stopping={stop.isPending} />)}
     >
-      {olderButton}
-      {older.error && (
-        <p className="ag-field__error" role="alert">
-          {older.error instanceof ApiError && older.error.status === 409 ? t("view.older_removed") : errorText(older.error, "error.generic")}
-        </p>
-      )}
+      {olderControls}
       <ChatList>{list}</ChatList>
       {list.length === 0 && (
         <EmptyState title={t("view.empty.title")}>{channel ? undefined : t("view.empty.text")}</EmptyState>

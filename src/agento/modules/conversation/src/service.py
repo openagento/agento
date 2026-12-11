@@ -981,7 +981,7 @@ def link_execution(cur, *, execution_row_id: int, execution_id: str, job_id: int
     cur.execute(
         "SELECT j.type, j.source, j.reference_id, j.max_attempts, j.thread_id, "
         "       j.parent_job_id, j.depth, j.resume_job_id, t.agent_view_id AS thread_view, "
-        "       t.ref AS thread_ref, v.code AS agent_view "
+        "       j.created_at, t.ref AS thread_ref, v.code AS agent_view "
         "FROM job j LEFT JOIN thread t ON t.id = j.thread_id "
         "LEFT JOIN agent_view v ON v.id = j.agent_view_id WHERE j.id = %s", (job_id,))
     job = cur.fetchone()
@@ -1030,7 +1030,9 @@ def link_execution(cur, *, execution_row_id: int, execution_id: str, job_id: int
                           # The panel nests a sub-agent's run under its parent's turn.
                           "parent_job_id": job["parent_job_id"], "depth": job["depth"],
                           "resume_job_id": job["resume_job_id"],
-                          "agent_view": job["agent_view"]})
+                          "agent_view": job["agent_view"],
+                          # When the channel asked: the same on every attempt.
+                          "queued_at": iso(job["created_at"])})
     return conversation_id
 
 

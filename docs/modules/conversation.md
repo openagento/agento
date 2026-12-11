@@ -133,6 +133,14 @@ details and are left out without the grant. A child whose parent run is not load
 page) stays at the top level as "Sub-agent #id of #parent". A run is known as a sub-agent's
 only from its `run.started` event: when that event is on an older page that is not loaded (or
 was trimmed from the timeline), the run shows as a plain turn until "Load older" brings it back.
+In a channel thread such a turn starts with "The beginning of this run is not loaded" (or "…is
+not available" when no older page is left), never with a trigger header. The trigger shows when
+the channel asked (`queued_at`), on its own time line unless the line above shows the same
+minute, and "N earlier attempts are not shown" when a retried job has more runs loaded.
+"Load older" adds the page above what is on screen and does not move the view (when the first
+new item is below the fold, it scrolls to it); it does not jump to the bottom, and following
+stops when the timeline becomes scrollable. A failed page shows its error in the thread view and
+in a job view.
 In a channel thread, a follow-up turn
 (`schedule_followup`, or a sub-agent's wake) is labelled "Follow-up", with "resumes #id" when
 it continues a session.

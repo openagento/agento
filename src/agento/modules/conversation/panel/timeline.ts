@@ -37,6 +37,7 @@ export class TimelineStore {
   /** Idempotent: an id already held is skipped. Returns how many events were new. An older page
    *  also says whether more lie before it (`hasOlder`). */
   merge(origin: Origin, events: StreamEvent[], hasOlder?: boolean): number {
+    const olderChanged = hasOlder !== undefined && hasOlder !== this.hasOlder;
     if (hasOlder !== undefined) this.hasOlder = hasOlder;
     if (origin === "auto" && this.behind) {
       const unseen = this.unseen;
@@ -56,7 +57,7 @@ export class TimelineStore {
       this.maxId = Math.max(this.maxId, e.id);
       added += 1;
     }
-    if (!added) return 0;
+    if (!added) { if (olderChanged) this.changed(); return 0; }
     this.ids.sort(this.byTime);
     if (origin === "auto") this.trim();
     this.changed();
@@ -113,7 +114,7 @@ export class TimelineStore {
 }
 
 export interface Run {
-  type: "run"; key: string; executionId: string;
+  type: "run"; key: string; executionId: string; startedAt: string | null;
   started: Record<string, unknown> | null; finished: Record<string, unknown> | null; items: Item[];
 }
 export interface Tool {
@@ -172,12 +173,12 @@ export function buildItems(events: StreamEvent[]): Item[] {
     if (e.execution_id) {
       let run = runs.get(e.execution_id);
       if (!run) {
-        run = { type: "run", key: `run-${e.execution_id}`, executionId: e.execution_id, started: null, finished: null, items: [] };
+        run = { type: "run", key: `run-${e.execution_id}`, executionId: e.execution_id, startedAt: null, started: null, finished: null, items: [] };
         runs.set(e.execution_id, run);
         top.push(run);
       }
       into = run.items;
-      if (e.kind === "run.started") { run.started = e.payload; continue; }
+      if (e.kind === "run.started") { run.started = e.payload; run.startedAt = e.created_at ?? null; continue; }
       if (e.kind === "run.finished") { run.finished = e.payload; continue; }
     }
     switch (e.kind) {
@@ -356,6 +357,10 @@ export interface Turn {
   /** `run.started` of the first attempt (the trigger) and of the newest one. */
   first: Record<string, unknown> | null; started: Record<string, unknown> | null;
   finished: Record<string, unknown> | null;
+  /** When the channel asked (`queued_at`), else the earliest loaded start: what the trigger dates. */
+  askedAt: string | null;
+  /** Loaded attempts before the newest one: they are counted, not shown. */
+  earlier: number;
   items: Shown[]; failure: Failure | null; attempt: number | null; maxAttempts: number | null;
 }
 
@@ -406,6 +411,9 @@ function turnOf(runs: Run[]): Turn {
   const failed = mine.some((e) => e.attempt !== undefined) || outcome === "failed" || outcome === "dead";
   return {
     type: "turn", key: runs[0].key, executionId: newest.executionId, first: runs[0].started, started: newest.started, finished: newest.finished,
+    askedAt: runs.map((r) => r.started?.queued_at).find((v): v is string => typeof v === "string")
+      ?? runs.map((r) => r.startedAt).filter((v): v is string => v !== null).sort()[0] ?? null,
+    earlier: runs.length - 1,
     items: foldTools(newest.items.filter((x) => !isErr(x))),
     failure: mine.length || failed ? {
       text: last?.text ?? "",
@@ -416,4 +424,18 @@ function turnOf(runs: Run[]): Turn {
     } : null,
     attempt, maxAttempts,
   };
+}
+
+/** The timeline's own rows: the items of its first `ChatList` (the outer one comes first in
+ *  document order), never an item of a Markdown list or of a sub-agent card inside a row. */
+export const timelineRows = (viewport: HTMLElement): Element[] =>
+  [...(viewport.querySelector("ol[aria-live]")?.children ?? [])];
+
+/** After an older page: when the first timeline row it added starts at or below the fold (under
+ *  a tall message that was already shown), scroll it to the top; otherwise move nothing. */
+export function revealFirstNew(viewport: HTMLElement, before: Set<Element>): void {
+  const first = timelineRows(viewport).find((row) => !before.has(row));
+  if (!first) return;
+  const top = first.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+  if (top >= viewport.clientHeight) viewport.scrollTop += top;
 }

@@ -54,7 +54,8 @@ class Channel(Protocol):
     (SEC-9). ``user`` is ``agento.framework.access.accounts.User``.
 
     - ``conversation_owner(cur, reference_id) -> tuple[int | None, str] | None`` —
-      ``(user_id, title)`` of the conversation that the first run of a thread creates.
+      ``(user_id, title)`` of the conversation that the first run of a thread creates;
+      ``user_id`` None gives an ownerless conversation with the channel's title.
       A conversation that exists already keeps its owner and title.
     - ``conversation_access(conn, user, conversation, mode) -> bool | None`` — ``mode`` is
       ``"read"``, ``"write"`` or ``"delete"``. ``conversation`` is the conversation row.

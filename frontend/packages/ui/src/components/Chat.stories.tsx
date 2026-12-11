@@ -150,3 +150,38 @@ export const WideContent: StoryObj = {
     await expect(inside(code)).toBe(true);
   },
 };
+
+// A long unbreakable token in the title and in a trigger label (an Outlook Graph id) must not
+// widen the pane: the title ends inside it, the label wraps, both columns stay centred.
+const TOKEN = "AAMkAGI2TG93" + "x".repeat(138);
+
+export const LongTitle: StoryObj = {
+  render: () => (
+    <div style={{ width: 900, height: 600 }}>
+      <ChatLayout title={`outlook x::${TOKEN}`} actions={<button type="button">Menu</button>} footer={<p>Composer</p>}>
+        <ChatList>
+          <li><ChatMessage author="incoming" label={`From outlook · ${TOKEN}`} text="Please check the invoice." /></li>
+        </ChatList>
+      </ChatLayout>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const section = c.getByRole("region", { name: "Conversation" });
+    const pane = section.getBoundingClientRect();
+    const centre = (el: Element) => { const r = el.getBoundingClientRect(); return (r.left + r.right) / 2; };
+    await expect(section.scrollWidth).toBeLessThanOrEqual(section.clientWidth);
+    const timeline = c.getByRole("region", { name: "Timeline" }).firstElementChild!.firstElementChild!;
+    const footer = c.getByText("Composer").parentElement!;
+    for (const column of [timeline, footer]) {
+      await expect(Math.abs(centre(column) - (pane.left + pane.right) / 2)).toBeLessThanOrEqual(1);
+    }
+    const label = c.getByText(`From outlook · ${TOKEN}`);
+    const lineHeight = parseFloat(getComputedStyle(label).lineHeight);
+    await expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+    await expect(label.getBoundingClientRect().height).toBeGreaterThan(lineHeight);
+    const title = c.getByRole("heading");
+    await expect(title.getBoundingClientRect().height).toBeLessThanOrEqual(parseFloat(getComputedStyle(title).lineHeight) + 1);
+    await expect(title.getBoundingClientRect().right).toBeLessThanOrEqual(c.getByRole("button", { name: "Menu" }).getBoundingClientRect().left);
+  },
+};

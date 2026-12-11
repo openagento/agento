@@ -146,6 +146,12 @@
   "view.empty.text": "Napisz pierwszą wiadomość poniżej.",
   "view.empty.title": "Brak wiadomości",
   "view.load_older": "Wczytaj starsze",
+  "view.earlier_attempts": {
+    "one": "{count} wcześniejsza próba nie jest pokazana.",
+    "few": "{count} wcześniejsze próby nie są pokazane.",
+    "many": "{count} wcześniejszych prób nie jest pokazanych.",
+    "other": "{count} wcześniejszej próby nie pokazano."
+  },
   "view.new_events": {
     "one": "{count} nowe zdarzenie ↓",
     "few": "{count} nowe zdarzenia ↓",
@@ -156,6 +162,8 @@
   "view.not_loaded.older": "Wczytaj starsze zdarzenia, aby je znaleźć.",
   "view.not_loaded.title": "To uruchomienie nie jest wczytane",
   "view.older_removed": "Starsze zdarzenia zostały usunięte.",
+  "view.run_start.not_loaded": "Początek tego uruchomienia nie jest wczytany. Wczytaj starsze zdarzenia, aby go zobaczyć.",
+  "view.run_start.unavailable": "Początek tego uruchomienia jest niedostępny.",
   "view.read_only_channel": "Tylko do odczytu: ta rozmowa pochodzi z kanału {channel}.",
   "view.read_only_subagent": "Tylko do odczytu: uruchomienie podagenta.",
   "view.reconnect": "Połącz ponownie",
