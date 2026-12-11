@@ -80,7 +80,7 @@ export function ChatLayout({ title, actions, children, footer, overlay, viewport
     <FileDrop as="section" className={classes.layout} aria-label={t("chat.conversation")} onFiles={onFiles}
       hint={t("chat.drop_hint")}>
       <Group justify="space-between" wrap="nowrap" pb="xs">
-        <Title order={2} size="h4" lineClamp={1}>{title}</Title>
+        <Title order={2} size="h4" lineClamp={1} className={classes.title}>{title}</Title>
         {actions && <Group gap="xs" wrap="nowrap">{actions}</Group>}
       </Group>
       <div className={classes.body}>
@@ -113,8 +113,9 @@ export function ChatList({ children }: { children: ReactNode }) {
 /** One message. `user`: a bubble on the right, plain text. `assistant`: full width Markdown.
  *  `incoming`: what a channel sent (a trigger), plain text on the left under its `label`. The
  *  time and a copy button show on hover. */
-export function ChatMessage({ author, text, time, label, actions: extra, attachments }: {
-  author: "user" | "assistant" | "incoming"; text: string; time?: string | null; label?: ReactNode;
+export function ChatMessage({ author, text = "", time, label, actions: extra, attachments }: {
+  /** No text: the label (and attachments) alone, with nothing to copy. */
+  author: "user" | "assistant" | "incoming"; text?: string; time?: string | null; label?: ReactNode;
   /** More actions for this message's hover row (Regenerate on the newest answer). */
   actions?: ReactNode;
   /** The names of the files this message carried. A message may be files and nothing else. */
@@ -124,7 +125,7 @@ export function ChatMessage({ author, text, time, label, actions: extra, attachm
   const actions = (
     <Group gap={TIGHT} className={classes.actions}>
       {time && <Text size="xs" c="dimmed"><Timestamp value={time} /></Text>}
-      <CopyButton value={text} label={t("chat.copy_message")} />
+      {text && <CopyButton value={text} label={t("chat.copy_message")} />}
       {extra}
     </Group>
   );
@@ -133,7 +134,7 @@ export function ChatMessage({ author, text, time, label, actions: extra, attachm
   }
   return (
     <div className={`${classes.message} ${author === "user" ? classes.user : ""}`}>
-      {label && <Text size="xs" c="dimmed">{label}</Text>}
+      {label && <Text size="xs" c="dimmed" className={classes.label}>{label}</Text>}
       {/* The files sit ABOVE the bubble, as the composer stacked them above the text line: the
           bubble is what the person wrote, the chips are what they brought with it. */}
       {attachments && attachments.length > 0 && (

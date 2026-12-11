@@ -1,5 +1,6 @@
 {
     "patches": [
-        {"name": "MoveSecretsToWorkspace", "class": "src.patches.MoveSecretsToWorkspace.MoveSecretsToWorkspace"}
+        {"name": "MoveSecretsToWorkspace", "class": "src.patches.MoveSecretsToWorkspace.MoveSecretsToWorkspace"},
+        {"name": "ShortConversationTitles", "class": "src.patches.ShortConversationTitles.ShortConversationTitles"}
     ]
 }

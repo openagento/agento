@@ -108,6 +108,10 @@
   "view.empty.text": "Write the first message below.",
   "view.empty.title": "No messages yet",
   "view.load_older": "Load older",
+  "view.earlier_attempts": {
+    "one": "{count} earlier attempt is not shown.",
+    "other": "{count} earlier attempts are not shown."
+  },
   "view.new_events": {
     "one": "{count} new event ↓",
     "other": "{count} new events ↓"
@@ -116,6 +120,8 @@
   "view.not_loaded.older": "Load older events to find it.",
   "view.not_loaded.title": "This run is not loaded",
   "view.older_removed": "Older events were removed.",
+  "view.run_start.not_loaded": "The beginning of this run is not loaded. Load older events to see it.",
+  "view.run_start.unavailable": "The beginning of this run is not available.",
   "view.read_only_channel": "Read-only: this conversation comes from {channel}.",
   "view.read_only_subagent": "Read-only: a sub-agent's run.",
   "view.reconnect": "Reconnect",

@@ -274,7 +274,7 @@ describe("the thread view", () => {
     expect(box.scrollTop).toBe(0);
   });
 
-  it("prepends an older page and keeps the visible event in place", async () => {
+  it("an older page shows from where Load older was clicked: the viewport does not move", async () => {
     captureHub();
     await stubApi({
       "/api/conversation/threads/5/timeline": () => page([user(10), user(11)], true),
@@ -290,7 +290,8 @@ describe("the thread view", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Load older" }));
     await screen.findByText("m8");
-    expect(box.scrollTop).toBe(200);
+    expect(box.scrollTop).toBe(0);
+    expect(box.querySelector("li")).toHaveTextContent("m8");
     expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
   });
 
@@ -349,6 +350,162 @@ describe("the thread view", () => {
 
 });
 
+describe("a channel turn", () => {
+  const at = (e: StreamEvent, created_at: string) => ({ ...e, created_at });
+  const clocks = (value: string) => document.querySelectorAll(`time[datetime="${value}"]`).length;
+  const ASKED = "2026-12-10T09:00:40.000000Z";
+  const channelThread = (events: StreamEvent[], older?: () => unknown) => stubApi({
+    "/api/conversation/threads/5/timeline": () => page(events, older !== undefined),
+    ...(older ? { "GET /api/conversation/threads/5/timeline?before=5": older } : {}),
+    "/api/conversation/threads/5/messages": () => [],
+    "/api/conversation/threads/5": () => thread("jira"),
+  });
+  const trigger = (extra: Record<string, unknown> = {}) =>
+    at(ev("run.started", "x", { job_id: 3, attempt: 1, source: "jira", prompt: "PROJ-1 is due", queued_at: ASKED, ...extra }, 2),
+      "2026-12-10T09:01:00.000000Z");
+
+  it.each([
+    ["alone", [], 2],
+    ["after an ask of the same minute", [at(user(1), "2026-12-10T09:00:10.000000Z")], 1],
+    ["after an ask of another minute", [at(user(1), "2026-12-10T08:59:10.000000Z")], 2],
+  ])("shows when the channel asked, on its own line unless the line above says the same minute: %s",
+    async (_, before, shown) => {
+      captureHub();
+      await channelThread([...before, trigger()]);
+      render(<View threadId={5} />, { wrapper });
+      await screen.findByText("PROJ-1 is due");
+      expect(clocks(ASKED)).toBe(shown);
+    });
+
+  it("a run whose start is on an older page says so; Load older puts the trigger in its place", async () => {
+    captureHub();
+    await channelThread([ev("tool.completed", "x", { job_id: 3, tool_name: "Bash", data: { call_id: "c" } }, 5)],
+      () => page([trigger({ job_id: undefined })], false));
+    render(<View threadId={5} />, { wrapper });
+    expect(await screen.findByText("The beginning of this run is not loaded. Load older events to see it.")).toBeInTheDocument();
+    expect(screen.queryByText(/^From jira/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    expect(await screen.findByText("PROJ-1 is due")).toBeInTheDocument();
+    expect(screen.queryByText(/beginning of this run/)).toBeNull();
+  });
+
+  it("Load older scrolls to what it added when a tall retained row hides it", async () => {
+    const opened = captureHub();
+    await channelThread([ev("tool.completed", "x", { tool_name: "Bash", data: { call_id: "c" } }, 5)],
+      () => page([ev("assistant.message", "x", { message_id: 1, content: "Older note." }, 3)], true));
+    render(<View threadId={5} />, { wrapper });
+    const box = await screen.findByRole("region", { name: "Timeline" });
+    layout(box);
+    // Each row of the timeline is 100 px; the run-start placeholder is 1000 px.
+    const rows = () => [...(box.querySelector("ol[aria-live]")?.children ?? [])];
+    const height = (row: Element) => (row.textContent?.includes("beginning of this run") ? 1000 : 100);
+    const above = (at: number) => rows().slice(0, at).reduce((sum, row) => sum + height(row), 0);
+    Object.defineProperty(box, "clientHeight", { configurable: true, get: () => 300 });
+    Object.defineProperty(box, "scrollHeight", { configurable: true, get: () => above(rows().length) });
+    let top = 0; // the browser clamps scrollTop to the content
+    Object.defineProperty(box, "scrollTop", { configurable: true, get: () => top,
+      set: (v: number) => { top = Math.max(0, Math.min(v, box.scrollHeight - box.clientHeight)); } });
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const at = rows().indexOf(this);
+      return { top: at < 0 ? 0 : above(at) - box.scrollTop } as DOMRect;
+    });
+    box.scrollTop = 0;
+    fireEvent.scroll(box);
+    fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    await screen.findByText("Older note.");
+    expect(box.scrollTop).toBe(900); // the note's top (1000), clamped to the bottom of 1200 px
+    // The reveal's own scroll event (at the bottom) does not resume following: a live event
+    // is counted, and the older page stays.
+    fireEvent.scroll(box);
+    act(() => { opened[0].handlers.onEvent(user(13)); });
+    expect(screen.getByRole("button", { name: "1 new event ↓" })).toBeInTheDocument();
+    expect(screen.getByText("Older note.")).toBeInTheDocument();
+    rect.mockRestore();
+  });
+
+  it("an empty last page says the start is not available and hides Load older at once", async () => {
+    captureHub();
+    await channelThread([ev("tool.completed", "x", { tool_name: "Bash", data: { call_id: "c" } }, 5)], () => page([], false));
+    render(<View threadId={5} />, { wrapper });
+    fireEvent.click(await screen.findByRole("button", { name: "Load older" }));
+    expect(await screen.findByText("The beginning of this run is not available.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
+  });
+
+  it.each([
+    ["the thread", null, 409, "Older events were removed."],
+    ["the thread", null, 500, null],
+    ["a sub-agent job", 3, 409, "Older events were removed."],
+    ["a sub-agent job", 3, 500, null],
+  ])("a failed older page shows its error and keeps the viewport in %s view (job %s, status %i)", async (_, job, status, text) => {
+    captureHub();
+    await channelThread([ev("tool.completed", "x", { tool_name: "Bash", data: { call_id: "c" } }, 5)],
+      () => json({ error: "boom" }, status));
+    render(<View threadId={5} job={job} />, { wrapper });
+    const box = await screen.findByRole("region", { name: "Timeline" });
+    layout(box);
+    // 50 px of overflow: at the top the reader is still within the follow distance.
+    Object.defineProperty(box, "clientHeight", { configurable: true, get: () => box.scrollHeight - 50 });
+    box.scrollTop = 0;
+    fireEvent.scroll(box);
+    fireEvent.click(await screen.findByRole("button", { name: "Load older" }));
+    const alert = await screen.findByRole("alert");
+    if (text) expect(alert).toHaveTextContent(text);
+    expect(box.scrollTop).toBe(0);
+  });
+
+  it("counts the loaded attempts it does not show", async () => {
+    captureHub();
+    await channelThread([trigger(), at(ev("run.started", "y", { job_id: 3, attempt: 2, source: "jira" }, 3), "2026-12-10T09:02:00.000000Z")]);
+    render(<View threadId={5} />, { wrapper });
+    expect(await screen.findByText("1 earlier attempt is not shown.")).toBeInTheDocument();
+  });
+});
+
+describe("Load older and following", () => {
+  /** `height`: the viewport's; each item is 100 px. */
+  async function loaded(height: number, older: StreamEvent[], hasOlder = false) {
+    const opened = captureHub();
+    await stubApi({
+      "/api/conversation/threads/5/timeline": () => page([user(10), user(11)], true),
+      "GET /api/conversation/threads/5/timeline?before=10": () => page(older, hasOlder),
+      "/api/conversation/threads/5/messages": () => [],
+      "/api/conversation/threads/5": () => thread(),
+    });
+    render(<View threadId={5} />, { wrapper });
+    const box = await screen.findByRole("region", { name: "Timeline" });
+    layout(box);
+    Object.defineProperty(box, "clientHeight", { configurable: true, get: () => height });
+    act(() => { opened[0].handlers.onEvent(user(12)); });
+    box.scrollTop = Math.max(0, box.scrollHeight - height); // the browser clamps it
+    fireEvent.click(screen.getByRole("button", { name: "Load older" }));
+    return { box, live: (e: StreamEvent) => act(() => { opened[0].handlers.onEvent(e); }) };
+  }
+
+  it("a timeline that still fits does not jump past what it loaded, and keeps following", async () => {
+    const { box, live } = await loaded(1000, [user(8), user(9)]);
+    await screen.findByText("m8");
+    expect(box.scrollTop).toBe(0);
+    live(user(13));
+    expect(screen.getByText("m13")).toBeInTheDocument();
+  });
+
+  it.each([350, 450])("a timeline the page made scrollable stops following (viewport %i px of 500): a live event is counted, the top stays", async (height) => {
+    const { box, live } = await loaded(height, [user(8), user(9)]);
+    await screen.findByText("m8");
+    live(user(13));
+    expect(box.scrollTop).toBe(0);
+    expect(screen.getByRole("button", { name: "1 new event ↓" })).toBeInTheDocument();
+  });
+
+  it("a page of events already held changes nothing: a live event still jumps to the bottom", async () => {
+    const { box, live } = await loaded(100, [user(10)], true);
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Load older" })).toBeEnabled());
+    live(user(13));
+    expect(box.scrollTop).toBe(400);
+  });
+});
+
 describe("the cap while reading history", () => {
   it("scrolled up, live events are counted and the history stays; following again reloads the newest page", async () => {
     const opened = captureHub();
@@ -366,13 +523,13 @@ describe("the cap while reading history", () => {
     fireEvent.scroll(box);
     fireEvent.click(screen.getByRole("button", { name: "Load older" }));
     const read = await screen.findByText("m999");
-    expect(box.scrollTop).toBe(200);
+    expect(box.scrollTop).toBe(0);
 
     // Two live runs while scrolled up: counted, not held.
     const live = Array.from({ length: 2 * MAX_EVENTS }, (_, i) => user(1001 + MAX_EVENTS + i));
     act(() => { live.forEach((e) => opened[0].handlers.onEvent(e)); });
     expect(screen.getByText("m999")).toBe(read);
-    expect(box.scrollTop).toBe(200);
+    expect(box.scrollTop).toBe(0);
     expect(box.querySelectorAll("li")).toHaveLength(MAX_EVENTS + 2);
 
     newest = live.slice(-MAX_EVENTS);
@@ -416,13 +573,13 @@ describe("a reload held while the operator scrolls up again", () => {
     fireEvent.scroll(box);
     fireEvent.click(screen.getByRole("button", { name: "Load older" }));
     await screen.findByText("m8");
-    expect(box.scrollTop).toBe(200);
+    expect(box.scrollTop).toBe(0);
   }
 
   async function expectUnchanged(box: HTMLElement, opened: { handlers: StreamHandlers }[], net: Awaited<ReturnType<typeof held>>) {
     await net.release();
     expect(screen.getByText("m8")).toBeInTheDocument();
-    expect(box.scrollTop).toBe(200);
+    expect(box.scrollTop).toBe(0);
     // Still behind: a live event is counted, not shown.
     act(() => { opened[0].handlers.onEvent(user(13)); });
     expect(screen.queryByText("m13")).toBeNull();
@@ -580,6 +737,20 @@ describe("sub-agents in the timeline", () => {
     expect(screen.queryByText("Parent answer.")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.getByRole("link", { name: "Back to the conversation" })).toHaveAttribute("href", "/conversations/5");
+  });
+
+  it.each([
+    ["with its task", { prompt: "Review it." }],
+    ["without run details (no task)", {}],
+  ])("a job view counts the earlier attempts it does not show, %s", async (_, extra) => {
+    captureHub();
+    await stubApi(routes([
+      started(1, "p", 10),
+      started(2, "c1", 11, { depth: 1, parent_job_id: 10, ...extra }),
+      started(3, "c2", 11, { depth: 1, parent_job_id: 10, attempt: 2, ...extra }),
+    ]));
+    render(<View threadId={5} job={11} />, { wrapper });
+    expect(await screen.findByText("1 earlier attempt is not shown.")).toBeInTheDocument();
   });
 
   it("a job whose run is not loaded says so", async () => {

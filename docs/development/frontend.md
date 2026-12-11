@@ -163,6 +163,9 @@ npm test            # build, lint, then every unit test and every story in headl
   thread list is a `Drawer`. Each rendered timeline item is exactly one `li` of `ChatList`.
   The timeline scrolls only vertically (`scrollbars="y"`); an answer wraps long words and URLs,
   and its wide tables and code blocks scroll inside their own box (story `WideContent`).
+  The layout's one column is `minmax(0, 1fr)`: a title with a long unbreakable word is cut
+  with an ellipsis and never widens the chat (story `LongTitle`); a message label wraps.
+  `ChatMessage` without `text` shows its label (and attachments) only, with no Copy button.
   `ChatComposer` is one pill with one submit control: `stoppable` + `onStop` turn Send into
   Stop while a turn runs, and `attachments` + `onFiles` + `onRemoveAttachment` add the file
   row and the "Add files" button (a paste of files goes the same way). Both are optional, so

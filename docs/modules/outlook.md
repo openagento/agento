@@ -48,6 +48,7 @@ manifests.
 | 5 MCP tools (read / get-attachment / reply / send / mark) | `toolbox/outlook.js` |
 | Delta-poll REST endpoint (`POST /api/outlook/delta`, **capability-authenticated**, validated cursor resume + paging + DMARC parse + inbound gate) | `toolbox/api.js`, `toolbox/api-handlers.js` |
 | Channel prompt fragments + publisher security gate | `src/channel.py` |
+| Conversation title `outlook <slug>` (no Graph message id; the slug is capped at 60 characters; `outlook mail` for a message with no subject), and the data patch that shortens the titles of older conversations. The patch matches the form alone: `outlook <slug>::<id of 20+ characters>` or `outlook <token of 61+ characters>` (a Graph message id is about 150 characters; a cut 255-character title matches too). A title renamed to any other form is kept; a rename that has this form is shortened too | `src/channel.py` (`conversation_owner`, `is_generated_title`), `src/patches/ShortConversationTitles.py` |
 | Poll command (`outlook:publish`, cron every minute — loops active agent_views; `--agent-view <code>` for one) | `src/commands/publish.py`, `cron.json` |
 | Per-mailbox delta cursor store + table | `src/cursor.py`, `sql/001_outlook_poll_cursor.sql` |
 | Typed config (no secrets) | `src/config.py` (`OutlookConfig`) |

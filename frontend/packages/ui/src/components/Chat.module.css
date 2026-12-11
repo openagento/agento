@@ -28,7 +28,10 @@
 .railTop :global(.ag-row) { flex-wrap: nowrap; }
 .main { min-height: 0; min-width: 0; flex: 1; }
 
-.layout { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; min-height: 0; }
+/* The one column is `minmax(0, 1fr)`: an `auto` track grows to the title's longest word. */
+.layout { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; min-height: 0; }
+/* A flex item's minimum is its longest word: without 0 the title pushes the actions out. */
+.title { min-width: 0; }
 .body { position: relative; min-height: 0; }
 .scroll { height: 100%; }
 /* One readable column, as the chat apps do. */
@@ -69,6 +72,8 @@
 .detail { padding: var(--mantine-spacing-xs) 0 var(--mantine-spacing-xs) var(--mantine-spacing-lg); }
 .group { padding-left: var(--mantine-spacing-md); display: flex; flex-direction: column; gap: calc(var(--mantine-spacing-xs) / 4); }
 .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A label names a reference, which can be one long token (a mail id). */
+.label { overflow-wrap: anywhere; }
 
 /* --- the rail: one-line rows with the actions on hover, as the chat apps do --- */
 /* The rows are separate objects, as in the chat apps: a hairline of space between them. */

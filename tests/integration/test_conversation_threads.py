@@ -68,6 +68,16 @@ def test_a_panel_conversation_is_created_with_its_own_thread(conn, world):
     assert (row["ref"], row["agent_view_id"]) == (f"conversation:{cid}", world["view"])
 
 
+def test_every_attempt_of_a_run_says_when_the_channel_asked(conn, world):
+    job_id = _publish(view=world["view"])
+    cid = _run(conn, job_id)
+    ConversationExecutionIds().mint(conn=conn, job_id=job_id, attempt=2)
+    conn.commit()
+
+    asked = service.iso(_job(conn, job_id)["created_at"])
+    assert [(s["attempt"], s["queued_at"]) for s in _started(conn, cid)] == [(1, asked), (2, asked)]
+
+
 def test_seven_rounds_on_one_issue_are_one_conversation_with_seven_turns(conn, world):
     """Comments and panel replies alternate; every round is a turn of the issue's thread."""
     cid = _run(conn, _publish(view=world["view"]))

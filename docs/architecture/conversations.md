@@ -244,7 +244,8 @@ grant on the thread's workspace or view (`service.can_see_run_details`, DECISION
 credential label, model, tokens, job id, and a sub-agent's `parent_job_id`, `depth`,
 `resume_job_id` and `agent_view`. The `run.started` event carries those four (as it carries
 `job_id`) for every reader of the timeline: the panel nests a sub-agent's run under its parent's
-turn from it. The harness, provider, model and credential id are
+turn from it. It also carries `queued_at`, when the channel asked (the job's `created_at`, the
+same on every attempt): the panel shows it as the time of the trigger. The harness, provider, model and credential id are
 written when the attempt is minted (`RunProfile`), so a failed run shows them too; the model is
 the one the CLI reported when the job finished, else the configured one.
 

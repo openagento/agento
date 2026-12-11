@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StreamEvent } from "@agento/api";
-import { buildItems, foldTools, isSubagent, MAX_EVENTS, spawnedJob, TimelineStore, turns, type Item, type Run, type Turn } from "./timeline";
+import { buildItems, foldTools, isSubagent, MAX_EVENTS, revealFirstNew, spawnedJob, TimelineStore, turns, type Item, type Run, type Turn } from "./timeline";
 
 const ev = (id: number, kind: string, execution_id: string | null, payload: Record<string, unknown> = {}): StreamEvent =>
   ({ id, kind, execution_id, payload, created_at: null });
@@ -32,6 +32,17 @@ describe("TimelineStore", () => {
     s.merge("auto", [text(1001 + MAX_EVENTS, "new")]);
     expect(s.events()).toHaveLength(MAX_EVENTS);
     expect(s.oldest()?.id).toBe(1002);
+  });
+
+  it("an older page that adds nothing but ends the history still notifies", () => {
+    const s = new TimelineStore();
+    s.reset({ events: [text(5, "a")], has_older: true, newest_id: 5 });
+    const before = s.getVersion();
+    expect(s.merge("older", [text(5, "a")], false)).toBe(0);
+    expect([s.hasOlder, s.getVersion() > before]).toEqual([false, true]);
+    const now = s.getVersion();
+    s.merge("older", [], false);
+    expect(s.getVersion()).toBe(now);
   });
 
   it("drops the oldest events past the cap and says there is more", () => {
@@ -218,6 +229,23 @@ describe("foldTools and turns", () => {
     expect(last.items).toEqual([]);
   });
 
+  const at = (e: StreamEvent, created_at: string, queued_at?: string) =>
+    ({ ...e, created_at, payload: queued_at ? { ...e.payload, queued_at } : e.payload });
+  it.each([
+    ["a live retry: only attempt 2 is loaded", [at(started(4, "b", 2), "2026-12-10T09:05:00Z", "2026-12-10T09:00:00Z")], "2026-12-10T09:00:00Z"],
+    ["an imported run of attempt 2", [at(ev(1, "run.started", "a", { job_id: 7, attempt: 2 }), "2026-12-10T09:07:00Z", "2026-12-10T08:00:00Z")], "2026-12-10T08:00:00Z"],
+    ["an old event with no queued_at: the earliest loaded start",
+      [at(started(1, "a", 1), "2026-12-10T09:01:00Z"), at(started(4, "b", 2), "2026-12-10T09:05:00Z")], "2026-12-10T09:01:00Z"],
+    ["no start loaded", [text(5, "x", "b")], null],
+  ])("the trigger is dated when the channel asked: %s", (_, events, asked) => {
+    expect(turn(events).askedAt).toBe(asked);
+  });
+
+  it("counts the loaded attempts before the newest one", () => {
+    expect(turn([started(1, "a", 1), failed(2, "a", 1), started(3, "b", 2)]).earlier).toBe(1);
+    expect(turn([started(1, "a", 1)]).earlier).toBe(0);
+  });
+
   it("an error in a run that did not fail is reported, not a failure", () => {
     expect(turn([started(1, "a", 1), ev(2, "error", "a", { text: "warn" }), ev(3, "run.finished", "a", { job_id: 7, outcome: "succeeded" })]).failure)
       .toEqual({ text: "warn", count: 1, failed: false, retrying: false });
@@ -273,5 +301,38 @@ describe("sub-agents", () => {
     ["agent_run", "no id", null],
   ])("spawnedJob(%s, %j) is %s", (name, output, job) => {
     expect(spawnedJob({ type: "tool", key: "k", name, output, done: true, isError: false })).toBe(job);
+  });
+});
+
+describe("revealFirstNew", () => {
+  /** A 300 px viewport scrolled to the top, holding a `ChatList`; `tops`: where each row starts;
+   *  `held`: rows shown before the page. The first row holds a nested list (Markdown, or a
+   *  sub-agent card's `ChatList`) whose item is new and far below: never a timeline row. */
+  function viewport(tops: number[], held: number) {
+    const box = document.createElement("div");
+    Object.defineProperty(box, "clientHeight", { value: 300 });
+    box.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+    const list = box.appendChild(document.createElement("ol"));
+    list.setAttribute("aria-live", "polite");
+    const rows = tops.map((top) => {
+      const li = list.appendChild(document.createElement("li"));
+      li.getBoundingClientRect = () => ({ top }) as DOMRect;
+      return li;
+    });
+    const nested = rows[0].appendChild(document.createElement("ol"));
+    nested.setAttribute("aria-live", "polite");
+    nested.appendChild(document.createElement("li")).getBoundingClientRect = () => ({ top: 5000 }) as DOMRect;
+    return { box, before: new Set<Element>(rows.slice(0, held)) };
+  }
+
+  it.each([
+    ["a new item below a tall message is scrolled to the top", [0, 900], 1, 900],
+    ["a new item that starts exactly at the fold is scrolled to the top", [0, 300], 1, 300],
+    ["a new item already in view moves nothing", [0, 100], 1, 0],
+    ["no new row moves nothing, a new nested item does not count", [0, 900], 2, 0],
+  ])("%s", (_, tops, held, scrolled) => {
+    const { box, before } = viewport(tops, held);
+    revealFirstNew(box, before);
+    expect(box.scrollTop).toBe(scrolled);
   });
 });

@@ -9,9 +9,12 @@ from agento.framework.job_models import RequesterTrust
 from agento.modules.outlook.src.channel import (
     OutlookAdmission,
     OutlookChannel,
+    OutlookPromptChannel,
     OutlookPublisher,
     _build_reference_id,
     _slugify,
+    conversation_title,
+    is_generated_title,
 )
 
 WHITELIST = ["sklep@mycompanystudio.com", "ops@mycompany.com", "*@partner.com"]
@@ -617,3 +620,40 @@ def test_auto_reply_off_allowlist_still_evaluated_first():
     mock_publish.assert_not_called()
     for call in logger.error.call_args_list:
         assert "SECURITY_BREACH" not in str(call)
+
+
+# ---- conversation title: "outlook <slug>", never the Graph id ----
+
+_GRAPH_ID = "AAMkAGI2TG93AAA=" + "x" * 130 + "AAA="
+
+
+@pytest.mark.parametrize(("reference_id", "title"), [
+    (f"faktura-123::{_GRAPH_ID}", "outlook faktura-123"),
+    (_GRAPH_ID, "outlook mail"),
+    (f"{'Ż!' * 150}::{_GRAPH_ID}", "outlook " + _slugify("Ż!" * 150)),
+    (_build_reference_id(_GRAPH_ID, "Re: Faktura 7/2026"), "outlook re-faktura-7-2026"),
+])
+def test_conversation_title_drops_the_message_id(reference_id, title):
+    assert conversation_title(reference_id) == title
+    assert len(conversation_title(reference_id)) <= len("outlook ") + 60
+    assert OutlookPromptChannel().conversation_owner(MagicMock(), reference_id) == (None, title)
+
+
+@pytest.mark.parametrize(("title", "generated"), [
+    (f"outlook a-b::{_GRAPH_ID}", True),
+    (f"outlook {_GRAPH_ID}", True),
+    (f"outlook {'a' * 60}::{_GRAPH_ID * 2}"[:255], True),  # the 255-char column cut the id
+    ("outlook: re faktura", False),
+    ("outlook faktura", False),
+    ("jira DA-41", False),
+    (f"outlook {'a' * 60}", False),
+])
+def test_is_generated_title(title, generated):
+    assert is_generated_title(title) is generated
+
+
+@pytest.mark.parametrize("reference_id", [
+    f"faktura-123::{_GRAPH_ID}", _GRAPH_ID, f"{'a' * 300}::{_GRAPH_ID}", "x::y",
+])
+def test_a_short_title_is_never_generated(reference_id):
+    assert is_generated_title(conversation_title(reference_id)) is False

@@ -56,6 +56,23 @@ def _message_id_from_reference(reference_id: str) -> str:
     return reference_id.rsplit(_REFERENCE_SEP, 1)[-1]
 
 
+_TITLE_PREFIX = "outlook "
+# The two reference shapes `_build_reference_id` writes, as a conversation title stores them
+# (cut at 255 chars): slug + "::" + Graph id, or a bare Graph id (no subject).
+_GENERATED_REF = re.compile(r"[a-z0-9-]{1,60}::[A-Za-z0-9+/=_-]{20,}|[A-Za-z0-9+/=_-]{61,}")
+
+
+def conversation_title(reference_id: str) -> str:
+    """`outlook <subject slug>`: the Graph id stays in the reference, out of the title."""
+    slug_part = reference_id.rsplit(_REFERENCE_SEP, 1)[0] if _REFERENCE_SEP in reference_id else ""
+    return _TITLE_PREFIX + _slugify(slug_part)
+
+
+def is_generated_title(title: str) -> bool:
+    """True for the long title an older conversation got from its reference id."""
+    return title.startswith(_TITLE_PREFIX) and bool(_GENERATED_REF.fullmatch(title[len(_TITLE_PREFIX):]))
+
+
 def _matches_allowed(sender: str, allowed_senders: list[str] | None) -> bool:
     """Reproduce the shared JS ``matchesWhitelist`` semantics (toolbox/email-match.js).
 
@@ -100,6 +117,9 @@ class OutlookPromptChannel:
     @property
     def name(self) -> str:
         return "outlook"
+
+    def conversation_owner(self, cur, reference_id: str) -> tuple[int | None, str]:
+        return None, conversation_title(reference_id)
 
     def get_prompt_fragments(self, reference_id: str, config: object | None = None) -> PromptFragments:
         message_id = _message_id_from_reference(reference_id)

@@ -27,7 +27,8 @@ False is not a veto: an admin and the `conversation.channel_write` grant still p
 **None is "no opinion"**: the existing gate applies. **An unknown channel** (its module is
 disabled or gone) **or a member that raises** grants nothing and refuses a delete (SEC-9). A
 failing `conversation_owner`, or one that names a user who is gone, gives an ownerless
-conversation, so it never breaks the run's mint.
+conversation, so it never breaks the run's mint. An answer `(None, title)` gives an ownerless
+conversation with the channel's title (Outlook: `outlook <slug>`).
 The panel channel is never asked.
 
 `web` does not run `bootstrap()`. It registers the enabled modules' channels when it loads their
