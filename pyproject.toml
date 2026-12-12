@@ -13,6 +13,8 @@ include = [
     "src/agento/**/*.sql",
     "src/agento/**/*.tcss",
     "src/agento/framework/cli/templates/*",
+    # The built-in account mail layout (framework/access/account_mail.py).
+    "src/agento/framework/access/templates/*",
     "src/agento/toolbox/package.json",
     "src/agento/toolbox/package-lock.json",
     # Local-build distribution context (Dockerfiles + service scripts).

@@ -84,7 +84,7 @@ Getting a contributor from "I want to add a Slack integration" to a working modu
 
 ### 🟡 Event coverage & naming convention
 
-The `{subject}_{verb}_{before|after}` naming convention is established, with event classes covering job, consumer, worker, agent_view, routing, config, setup, and migration lifecycles. Remaining events are added incrementally as later milestones introduce the features they describe (for example, tool-binding change events).
+The `{subject}_{verb}_{before|after}` naming convention is established, with event classes covering job, consumer, worker, agent_view, routing, config, setup, migration, mail and account lifecycles. Follow-ups for mail (D-MAIL-1): a layout per kind (invite, reset) in place of one shared layout; the recipient's display name (`user` has no name column, so `${recipient}` is the e-mail today); a branded layout for `app_monitor` alerts; a `mail_compose_before` seam only if a use case needs a change that a layout cannot give, and then with no access to the link or the address. Remaining events are added incrementally as later milestones introduce the features they describe (for example, tool-binding change events).
 
 ### 🟡 Composable workspace automation
 

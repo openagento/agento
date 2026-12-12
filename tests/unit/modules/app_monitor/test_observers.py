@@ -745,13 +745,13 @@ class TestAlertTransport:
         _patch_config(monkeypatch, **{**_SMTP, CFG_ALERT_SMTP_TLS: False})
         calls = self._capture(monkeypatch)
         obs.AlertEmailObserver().execute(_DeadEvent(job=_Job(), error=RuntimeError("x")))
-        assert calls[0][0].legacy and calls[0][1] == {"require_tls": False}
+        assert calls[0][0].legacy and calls[0][1] == {"require_tls": False, "kind": "alert"}
 
     def test_legacy_relay_with_tls_on_requires_tls(self, monkeypatch):
         _patch_config(monkeypatch, **_SMTP)
         calls = self._capture(monkeypatch)
         obs.AlertEmailObserver().execute(_DeadEvent(job=_Job(), error=RuntimeError("x")))
-        assert calls[0][1] == {"require_tls": True}
+        assert calls[0][1] == {"require_tls": True, "kind": "alert"}
 
     def test_core_relay_ignores_the_legacy_tls_switch(self, monkeypatch):
         _patch_config(monkeypatch, **{**_SMTP, CFG_ALERT_SMTP_TLS: False})
@@ -763,4 +763,4 @@ class TestAlertTransport:
         calls = self._capture(monkeypatch)
         obs.AlertEmailObserver().execute(_DeadEvent(job=_Job(), error=RuntimeError("x")))
         relay, kw = calls[0]
-        assert relay.host == "core.example.com" and not relay.legacy and kw == {"require_tls": True}
+        assert relay.host == "core.example.com" and not relay.legacy and kw == {"require_tls": True, "kind": "alert"}

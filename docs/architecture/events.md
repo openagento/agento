@@ -139,6 +139,27 @@ stretches with the same retention as the outbox; an open stretch is never pruned
 
 `JobFinalizeEvent.job_result` carries the consumer's `_JobResult`, which now propagates `RunResult.mcp_init` — the provider's CLI self-report of MCP servers visible at session start (`McpInitReport(servers=(McpServerStatus(name, status), …))`, or `None` when the provider exposes no init signal). The `status` strings are the provider CLI's own vocabulary, carried through **verbatim** — the runner transcribes, it never interprets. `app_monitor` maps them tri-state: only `connected` is `TRUE`, only a status the CLI treats as terminal (or a missing `toolbox` entry) is `FALSE`, and anything indeterminate or unrecognized — notably Claude's `pending`, which just means the handshake had not finished when init was printed — is `NULL`. Populating `mcp_init` is part of the runner contract: providers fill it when their CLI exposes it (Claude's `system/init` stream line does; Codex does not — see the app_monitor README).
 
+### Mail and accounts
+
+| Event | Class | Payload | When |
+|-------|-------|---------|------|
+| `mail_send_after` | `MailSentEvent` | `kind, user_id` | After the relay accepted a mail (`framework/mail.send`). `kind`: `account_invite`, `account_reset`, `alert`, `other`; `user_id`: the recipient account, else `None` |
+| `mail_send_fail_after` | `MailSendFailedEvent` | `kind, user_id, reason` | The relay did not accept the mail; the error is raised after it. `reason`: `auth`, `tls`, `refused`, `connect`, `other` |
+| `account_invite_after` | `AccountInvitedEvent` | `user_id, actor_user_id, resent` | After an invitation commits (`resent`: a new link for a pending account) |
+| `account_invite_revoke_after` | `AccountInviteRevokedEvent` | `user_id, actor_user_id` | After a pending invited account is deleted |
+| `account_invite_accept_after` | `AccountInviteAcceptedEvent` | `user_id` | After an invited user set the first password |
+| `account_password_reset_request_after` | `AccountPasswordResetRequestedEvent` | `user_id, actor_user_id` | After a reset link is issued. `actor_user_id` is `None` for a self-service request. An unknown or ineligible address dispatches nothing |
+| `account_password_reset_after` | `AccountPasswordResetEvent` | `user_id` | After a reset link was redeemed and the password changed |
+
+These events carry **ids, a kind and a reason only** — never an address, a token, a link or a
+text of the mail (EVT-3). Each `account_*` event fires right after the account audit line of the
+same action. For account mail the `mail_*` events run in the mail pool (2 workers): a slow observer
+delays other mail. An observer of `mail_send_fail_after` must not send mail for `kind == "alert"`
+(a loop). There is deliberately **no** `*_before` event that changes a mail: the message holds the
+token link and the address, so a project brands the mail with a layout and words instead
+([account-mail.md](../development/account-mail.md), DECISIONS.md D-MAIL-1). No in-tree observer
+listens to them.
+
 ### Consumer Lifecycle
 
 | Event | Data Class | Fields | When |

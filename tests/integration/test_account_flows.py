@@ -2,6 +2,7 @@
 # ruff: noqa: F811
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import queue
@@ -63,8 +64,12 @@ def sent():
     return [e[1] for e in FakeSMTP.log if e[0] == "send"]
 
 
+def text_of(msg) -> str:
+    return msg.get_body(("plain",)).get_content()
+
+
 def token_of(msg) -> str:
-    return re.search(r"#(\S+)", msg.get_content()).group(1)
+    return re.search(r"#(\S+)", text_of(msg)).group(1)
 
 
 def last_token(to: str) -> str:
@@ -133,7 +138,7 @@ def test_invite_makes_a_pending_account_and_mails_a_fragment_link(conn):
     assert wait_until(lambda: len(sent()) == 1)
     msg = sent()[0]
     assert msg["To"] == "new@example.com" and msg["Subject"] == "Zaproszenie do Agento"
-    assert f"{BASE}/invite#" in msg.get_content()
+    assert f"{BASE}/invite#" in text_of(msg)
     stored = one(conn, "SELECT token_hash FROM account_token WHERE user_id = %s", (user.id,))["token_hash"]
     assert token_of(msg) not in stored and len(stored) == 64  # only the SHA-256 is stored
     assert [u.invite_status for u in accounts.list_users(conn) if u.id == user.id] == ["open"]
@@ -412,7 +417,7 @@ def test_reset_request_answers_the_same_path_for_a_known_and_an_unknown_address(
     assert account_flows.request_reset(conn, "nobody@example.com", panel_origin=ORIGIN) is False
     assert account_flows.request_reset(conn, "not an address", panel_origin=ORIGIN) is False
     assert wait_until(lambda: len(sent()) == 1) and sent()[0]["To"] == "alice@example.com"
-    assert f"{BASE}/reset#" in sent()[0].get_content()
+    assert f"{BASE}/reset#" in text_of(sent()[0])
     assert audit == [{"event": "password_reset_requested", "user_id": user.id, "actor_user_id": None}]
 
 
@@ -1587,3 +1592,69 @@ def test_the_revoke_route_answers_409_account_in_use(conn):
     finally:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM schedule WHERE id = %s", (sid,))
+
+
+# --- account and mail events (D-MAIL-1) ---------------------------------------------------------
+
+@pytest.fixture
+def dispatched(monkeypatch):
+    from agento.framework import event_manager
+
+    seen: list[tuple[str, dict]] = []
+
+    class Recorder:
+        def dispatch(self, name, event):
+            seen.append((name, dataclasses.asdict(event)))
+
+    monkeypatch.setattr(event_manager, "get_event_manager", lambda: Recorder())
+    return seen
+
+
+def account_events(seen):
+    return [e for e in seen if e[0].startswith("account_")]
+
+
+def test_each_audited_account_action_dispatches_its_event_once_with_ids(conn, dispatched):
+    def nth_token(n):
+        assert wait_until(lambda: len([m for m in sent() if m["To"] == "new@example.com"]) == n)
+        return token_of([m for m in sent() if m["To"] == "new@example.com"][-1])
+
+    boss = admin(conn)
+    user, token = invited(conn, boss=boss)
+    account_flows.resend(conn, user.id, actor=actor(boss), panel_origin=ORIGIN)
+    account_flows.accept_invite(conn, nth_token(2), PASSWORD)
+    account_flows.send_reset(conn, user.id, actor=actor(boss), panel_origin=ORIGIN)
+    account_flows.confirm_reset(conn, nth_token(3), OTHER)
+    account_flows.request_reset(conn, "new@example.com", panel_origin=ORIGIN)
+    nth_token(4)
+    pending, _ = invited(conn, "pend@example.com", boss=boss)
+    account_flows.revoke(conn, pending.id, actor=actor(boss))
+    assert account_events(dispatched) == [
+        ("account_invite_after", {"user_id": user.id, "actor_user_id": boss.id, "resent": False}),
+        ("account_invite_after", {"user_id": user.id, "actor_user_id": boss.id, "resent": True}),
+        ("account_invite_accept_after", {"user_id": user.id}),
+        ("account_password_reset_request_after", {"user_id": user.id, "actor_user_id": boss.id}),
+        ("account_password_reset_after", {"user_id": user.id}),
+        ("account_password_reset_request_after", {"user_id": user.id, "actor_user_id": None}),
+        ("account_invite_after", {"user_id": pending.id, "actor_user_id": boss.id, "resent": False}),
+        ("account_invite_revoke_after", {"user_id": pending.id, "actor_user_id": boss.id}),
+    ]
+    assert wait_until(lambda: sum(n == "mail_send_after" for n, _ in dispatched) == 5)
+    assert ("mail_send_after", {"kind": "account_invite", "user_id": user.id}) in dispatched
+    assert ("mail_send_after", {"kind": "account_reset", "user_id": user.id}) in dispatched
+    assert "new@example.com" not in repr(dispatched) and token not in repr(dispatched)
+
+
+def test_a_reset_request_for_an_unknown_address_dispatches_nothing(conn, dispatched):
+    assert account_flows.request_reset(conn, "nobody@example.com", panel_origin=ORIGIN) is False
+    assert dispatched == []
+
+
+def test_the_sent_mail_is_text_and_html_and_the_token_is_only_in_the_link(conn):
+    _, token = invited(conn)
+    msg = sent()[-1]
+    assert msg.get_content_type() == "multipart/alternative"
+    link = f"{BASE}/invite#{token}"
+    page = msg.get_body(("html",)).get_content()
+    assert page.replace(f'href="{link}"', "").replace(f">{link}<", "").count(token) == 0
+    assert text_of(msg).count(token) == 1 and link in text_of(msg)

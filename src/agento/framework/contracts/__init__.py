@@ -11,6 +11,11 @@ from ..data_patch import DataPatch
 from ..encryptor import Encryptor
 from ..event_manager import EventManager, Observer, ObserverEntry
 from ..events import (
+    AccountInviteAcceptedEvent,
+    AccountInvitedEvent,
+    AccountInviteRevokedEvent,
+    AccountPasswordResetEvent,
+    AccountPasswordResetRequestedEvent,
     ConfigSavedEvent,
     ConsumerReloadedEvent,
     ConsumerStartedEvent,
@@ -24,6 +29,8 @@ from ..events import (
     JobPublishedEvent,
     JobRetryingEvent,
     JobSucceededEvent,
+    MailSendFailedEvent,
+    MailSentEvent,
     MigrationAppliedEvent,
     ModuleLoadedEvent,
     ModuleReadyEvent,
@@ -43,6 +50,11 @@ from ..router import Router, RoutingCandidate, RoutingContext, RoutingDecision, 
 from ..workflows.base import JobContext, Workflow
 
 __all__ = [
+    "AccountInviteAcceptedEvent",
+    "AccountInviteRevokedEvent",
+    "AccountInvitedEvent",
+    "AccountPasswordResetEvent",
+    "AccountPasswordResetRequestedEvent",
     "AgentType",
     "Channel",
     "Command",
@@ -68,6 +80,8 @@ __all__ = [
     "JobRetryingEvent",
     "JobStatus",
     "JobSucceededEvent",
+    "MailSendFailedEvent",
+    "MailSentEvent",
     "MigrationAppliedEvent",
     "ModuleLoadedEvent",
     "ModuleReadyEvent",

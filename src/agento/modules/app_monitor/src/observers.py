@@ -308,7 +308,7 @@ def _smtp_config() -> mail.Relay | None:
 def send_alert(relay: mail.Relay, to: str, subject: str, body: str) -> None:
     """Send through ``framework/mail``. Only the deprecated relay may drop TLS, by ``alerts/smtp_tls``."""
     tls_wanted = not relay.legacy or bool(_config().get(CFG_ALERT_SMTP_TLS, True))
-    mail.send(relay, to, subject, body, require_tls=tls_wanted)
+    mail.send(relay, to, subject, body, require_tls=tls_wanted, kind="alert")
 
 
 def _format_body(event) -> tuple[str, str]:

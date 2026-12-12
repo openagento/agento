@@ -781,3 +781,65 @@ class ScheduleOwnerChangedEvent:
     old_owner_agent_view_id: int | None
     new_owner_user_id: int
     actor: str
+
+
+# --- Mail and account events ---
+# Ids, a kind and a reason only: never an address, a token, a link or a message text (EVT-3).
+
+
+@dataclass
+class MailSentEvent:
+    """``mail_send_after``: the relay accepted a mail. ``kind`` is ``account_invite``,
+    ``account_reset``, ``alert`` or ``other``; ``user_id`` is the recipient account, else None."""
+
+    kind: str
+    user_id: int | None
+
+
+@dataclass
+class MailSendFailedEvent:
+    """``mail_send_fail_after``: the relay did not accept a mail. ``reason`` is a ``MailFailReason``."""
+
+    kind: str
+    user_id: int | None
+    reason: str
+
+
+@dataclass
+class AccountInvitedEvent:
+    """``account_invite_after``: an invitation was issued (``resent``: a new link for a pending account)."""
+
+    user_id: int
+    actor_user_id: int | None  # None: a system or CLI action
+    resent: bool
+
+
+@dataclass
+class AccountInviteRevokedEvent:
+    """``account_invite_revoke_after``: a pending invited account was deleted."""
+
+    user_id: int
+    actor_user_id: int | None
+
+
+@dataclass
+class AccountInviteAcceptedEvent:
+    """``account_invite_accept_after``: an invited user set the first password."""
+
+    user_id: int
+
+
+@dataclass
+class AccountPasswordResetRequestedEvent:
+    """``account_password_reset_request_after``: a reset link was issued; ``actor_user_id`` is the
+    admin who sent it, None for a self-service request or a system action. An unknown address dispatches nothing."""
+
+    user_id: int
+    actor_user_id: int | None
+
+
+@dataclass
+class AccountPasswordResetEvent:
+    """``account_password_reset_after``: a reset link was redeemed and the password changed."""
+
+    user_id: int

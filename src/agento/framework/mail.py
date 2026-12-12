@@ -6,6 +6,7 @@ sources are never mixed (SEC-9). Mail uses the stdlib only, so tests can replace
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import re
@@ -17,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import getaddresses
+from enum import StrEnum
 from urllib.parse import urlsplit
 
 from .bootstrap import get_manifests, get_module_config
@@ -103,9 +105,13 @@ def load_relay(get_config: Callable[[str], dict] | None = None, schema: dict | N
     )
 
 
-def build_message(from_addr: str, reply_to: str, to: str, subject: str, body: str) -> EmailMessage:
+def build_message(from_addr: str, reply_to: str, to: str, subject: str, body: str, *,
+                  html: str | None = None, related: tuple[bytes, str] | None = None) -> EmailMessage:
     """The one place the headers are built: ``send`` and the readiness check both use it, so a header
-    ``EmailMessage`` refuses is refused before a token is touched, not after (SEC-9). Raises ValueError."""
+    ``EmailMessage`` refuses is refused before a token is touched, not after (SEC-9). Raises ValueError.
+
+    With ``html`` the mail is ``multipart/alternative`` (the text first); ``related`` is
+    ``(image bytes, image subtype)``, attached to the HTML part as ``Content-ID: <logo>``."""
     msg = EmailMessage()
     msg["From"] = from_addr
     msg["To"] = to
@@ -113,28 +119,95 @@ def build_message(from_addr: str, reply_to: str, to: str, subject: str, body: st
     if reply_to:
         msg["Reply-To"] = reply_to
     msg.set_content(body)
+    if html is not None:
+        msg.add_alternative(html, subtype="html")
+        if related is not None:
+            data, subtype = related
+            msg.get_payload()[1].add_related(data, maintype="image", subtype=subtype, cid="<logo>")
     return msg
 
 
-def send(relay: Relay, to: str, subject: str, body: str, *, require_tls: bool = True) -> None:
-    """Send a plain-text mail. Raises on any failure.
+class MailFailReason(StrEnum):
+    """Why the relay did not accept a mail: the closed set ``mail_send_fail_after`` carries (EVT-3)."""
+
+    AUTH = "auth"
+    TLS = "tls"
+    REFUSED = "refused"
+    CONNECT = "connect"
+    OTHER = "other"
+
+
+def fail_reason(error: BaseException, stage: str = "send") -> MailFailReason:
+    """``stage`` is the step that raised (``tls``, ``auth``, ``send``): ``SMTPNotSupportedError`` is
+    a missing STARTTLS at ``tls``, a missing AUTH at ``auth`` and a refused message at ``send``
+    (no SMTPUTF8). Order matters below: ``SSLError``
+    is an ``OSError``, and the SMTP errors are too."""
+    if isinstance(error, smtplib.SMTPNotSupportedError):  # what is missing depends on the step
+        return {"tls": MailFailReason.TLS, "auth": MailFailReason.AUTH}.get(stage, MailFailReason.REFUSED)
+    if isinstance(error, smtplib.SMTPAuthenticationError):
+        return MailFailReason.AUTH
+    if isinstance(error, ssl.SSLError):
+        return MailFailReason.TLS
+    if isinstance(error, (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused, smtplib.SMTPDataError)):
+        return MailFailReason.REFUSED
+    if isinstance(error, (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected, OSError)):
+        return MailFailReason.CONNECT
+    return MailFailReason.OTHER
+
+
+def send(relay: Relay, to: str, subject: str, body: str, *, require_tls: bool = True,
+         html: str | None = None, related: tuple[bytes, str] | None = None,
+         kind: str = "other", user_id: int | None = None) -> None:
+    """Send a mail. Raises on any failure before the relay accepted it.
 
     ``require_tls`` (default): a verified TLS channel, and a relay that offers none is refused
     before login or send. ``False`` is for the legacy alert relay whose operator turned TLS off.
-    """
-    msg = build_message(relay.from_addr, relay.reply_to, to, subject, body)
 
-    context = ssl.create_default_context() if require_tls else None
-    if require_tls and relay.port == IMPLICIT_TLS_PORT:
-        client = smtplib.SMTP_SSL(relay.host, relay.port, timeout=TIMEOUT_SECONDS, context=context)
-    else:
-        client = smtplib.SMTP(relay.host, relay.port, timeout=TIMEOUT_SECONDS)
-    with client as smtp:
+    Dispatches exactly one of ``mail_send_after`` (the relay accepted the message) and
+    ``mail_send_fail_after`` (it did not). Closing the connection is separate: a failed ``QUIT``
+    is logged and never changes the outcome or hides the delivery error.
+    """
+    from .event_manager import get_event_manager
+    from .events import MailSendFailedEvent, MailSentEvent
+
+    client = None
+    stage = "send"
+    try:
+        # Inside the try: a message the library refuses (a header with a line break) is a
+        # failure with its one event too.
+        msg = build_message(relay.from_addr, relay.reply_to, to, subject, body, html=html, related=related)
+        context = ssl.create_default_context() if require_tls else None
+        if require_tls and relay.port == IMPLICIT_TLS_PORT:
+            client = smtplib.SMTP_SSL(relay.host, relay.port, timeout=TIMEOUT_SECONDS, context=context)
+        else:
+            client = smtplib.SMTP(relay.host, relay.port, timeout=TIMEOUT_SECONDS)
         if require_tls and relay.port != IMPLICIT_TLS_PORT:
-            smtp.starttls(context=context)  # raises SMTPNotSupportedError when the relay offers none
+            stage = "tls"
+            client.starttls(context=context)  # raises SMTPNotSupportedError when the relay offers none
         if relay.user:
-            smtp.login(relay.user, relay.password)
-        smtp.send_message(msg)
+            stage = "auth"
+            client.login(relay.user, relay.password)  # SMTPNotSupportedError when the relay offers no AUTH
+        stage = "send"
+        client.send_message(msg)
+    except Exception as error:
+        get_event_manager().dispatch("mail_send_fail_after", MailSendFailedEvent(
+            kind=kind, user_id=user_id, reason=fail_reason(error, stage)))
+        raise
+    finally:
+        if client is not None:
+            _close(client)
+    get_event_manager().dispatch("mail_send_after", MailSentEvent(kind=kind, user_id=user_id))
+
+
+def _close(client) -> None:
+    try:
+        code, _ = client.quit()
+        if code != 221:
+            logger.info("mail connection close: the relay answered QUIT with %s", code)
+    except Exception as error:
+        logger.info("mail connection close failed: %s", type(error).__name__)
+        with contextlib.suppress(Exception):
+            client.close()
 
 
 _ATEXT = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"

@@ -632,6 +632,18 @@ def _validate_field_tester(
     return errors
 
 
+def _mail_template_errors(module_dir: Path, manifest: dict) -> list[str]:
+    """``mail_templates`` of the declarations the loader reads, checked by the one reader and
+    loader the send path uses (D6)."""
+    from .access import account_mail
+
+    provides = effective_declarations(module_dir, manifest)
+    if "mail_templates" not in provides:
+        return []
+    found = account_mail.load(module_dir, provides)
+    return [f"mail_templates: {found}"] if isinstance(found, str) else []
+
+
 def _class_path_errors(module_dir: Path, label: str, class_path) -> list[str]:
     """Report a declared class path — wrong TYPE and unresolvable are different errors."""
     if not isinstance(class_path, str):
@@ -993,6 +1005,7 @@ def _validate_module(module_dir: Path, dirs: dict[str, Path] | None = None) -> t
     # these run whether or not di.json exists. The SHAPE first: the readers mirror the lenient
     # loader, so a malformed declaration reads as an absent one and would else pass the gate.
     errors.extend(declaration_shape_errors(module_dir, manifest))
+    errors.extend(_mail_template_errors(module_dir, manifest))
     errors.extend(validate_job_type_grammar(job_type_declarations(module_dir, manifest)))
     acl_errors, acl_ids = _acl_checks(module_dir, manifest, dirs)
     errors.extend(acl_errors)

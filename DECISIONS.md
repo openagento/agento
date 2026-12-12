@@ -82,7 +82,7 @@ connector tool is `{connector}__{normalized}`, and a `module.json` tool name mus
 
 Owner (2026-12-03) asked for: change own
 password, recover by e-mail, language on a profile page, invite by e-mail, mass set role. The
-entries below are proposals from the grilling session, except D-ACCOUNT-4, which needs owner approval.
+entries below are proposals from the grilling session, except D-ACCOUNT-4, which the owner accepted on 2026-12-12.
 
 ### D-ACCOUNT-1 — The user name is the e-mail
 
@@ -122,8 +122,9 @@ entries below are proposals from the grilling session, except D-ACCOUNT-4, which
 
 ### D-ACCOUNT-4 — SEC-10 exception: the one-time token is in the URL fragment
 
-**Status: proposed, awaiting owner approval.** The flow must not ship as accepted until the owner approves
-this entry. It is listed in [zero-trust.md](docs/architecture/zero-trust.md#known-exceptions-and-debt) with the same status.
+**Status: accepted by the owner (2026-12-12)**, together with the HTML part of the account mail (the same link
+as the whole `<a href>` and as visible text, D-MAIL-1). It is listed in
+[zero-trust.md](docs/architecture/zero-trust.md#known-exceptions-and-debt) with the same status.
 
 - RULES.md SEC-10 says no one-time code in a URL. An e-mail link must carry the code, so the link is
   `<core/public_url>/reset#<token>` or `/invite#<token>`.
@@ -136,6 +137,27 @@ this entry. It is listed in [zero-trust.md](docs/architecture/zero-trust.md#know
   sent (`MAIL_NOT_CONFIGURED`). A refused token counts against the client-address bucket.
 - Residual risk: the mail itself holds the token, and a browser extension or the browser history before
   `replaceState` can see it. The owner accepts or rejects this risk.
+- The HTML part carries the same link only as the whole `href` of an `<a>` and as visible fallback
+  text (D-MAIL-1).
+
+### D-MAIL-1 — Account mail branding is a checked layout, not a hook
+
+- The invite and reset mails are `multipart/alternative`: plain text plus HTML. The HTML comes from a
+  **layout file** (built-in `framework/access/templates/account_mail.html`, or the one the last enabled
+  module declares in `di.json` `mail_templates.account`) and the words from the `panel` i18n keys `mail.*`.
+- Why not a `mail_compose_before` event with a mutable message: the message holds the token link and the
+  address, so every observer would see both and could copy them out (a BCC, a header) — EVT-3, SEC-4. A
+  layout is data that the framework renders.
+- The layout is checked on the parsed HTML with a random per-check sentinel per placeholder: `${link}` only
+  as the whole `href` of an `<a>` in `<body>` or as visible text; an allow-list of elements and attributes;
+  no CSS fetch (`url(`, `@import`, …); then the mail carries a **canonical re-serialization** of what was
+  checked (comments dropped), so a parser differential cannot add markup the check did not see.
+- `string.Template` with braced placeholders only (`$$` for `$`), every value HTML-escaped; no new
+  dependency (SEC-11). The logo is an inline `cid:logo` image (remote images are blocked by default in
+  several clients, `data:` images are dropped by Gmail and Outlook).
+- A bad layout at send time falls back to the built-in one and logs the reason (no content): the token row
+  has already committed, so composing must not fail.
+- `mail_send_after` / `mail_send_fail_after` and the `account_*_after` events carry ids only.
 
 ### D-ACCOUNT-5 — `password` on the old admin routes stays one release
 

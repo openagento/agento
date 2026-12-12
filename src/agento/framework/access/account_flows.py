@@ -24,8 +24,15 @@ import pymysql
 
 from .. import i18n, mail
 from ..auth_context import resolve_auth_ttls
+from ..events import (
+    AccountInviteAcceptedEvent,
+    AccountInvitedEvent,
+    AccountInviteRevokedEvent,
+    AccountPasswordResetEvent,
+    AccountPasswordResetRequestedEvent,
+)
 from ..toolbox_capability import token_hash
-from . import accounts
+from . import account_mail, accounts
 from .accounts import (
     USERNAME_RE,
     AccessError,
@@ -70,9 +77,12 @@ if not AUDIT.handlers:
 logger = logging.getLogger(__name__)
 
 
+def _actor_id(actor: Actor | None) -> int | None:
+    return actor[0] if actor else None
+
+
 def _audit(event: str, user_id: int | None, actor: Actor | None, **more) -> None:
-    AUDIT.info(json.dumps({"event": event, "user_id": user_id,
-                           "actor_user_id": actor[0] if actor else None, **more}))
+    AUDIT.info(json.dumps({"event": event, "user_id": user_id, "actor_user_id": _actor_id(actor), **more}))
 
 
 @dataclass(frozen=True)
@@ -81,25 +91,20 @@ class _Mail:
     kind: str       # "reset" | "invite"
     locale: str | None
     token: str
+    user_id: int
 
 
-def _text(tag: str, key: str) -> str:
-    catalogs = i18n.current()
-    panel = i18n.PANEL_NAMESPACE
-    for source in (catalogs.messages.get(tag, {}), catalogs.fallback.get(tag, {}),
-                   catalogs.messages[i18n.SOURCE_LANGUAGE]):
-        value = source.get(panel, {}).get(key)
-        if isinstance(value, str):
-            return value
-    raise KeyError(key)
+def _send_account_mail(relay: mail.Relay, base: str, outgoing: _Mail) -> None:
+    """Runs in the mail pool, after the commit."""
+    composed = account_mail.compose(outgoing.kind, outgoing.locale, base, outgoing.token, outgoing.to)
+    mail.send(relay, outgoing.to, composed.subject, composed.text, require_tls=True, html=composed.html,
+              related=composed.logo, kind=f"account_{outgoing.kind}", user_id=outgoing.user_id)
 
 
-def compose(kind: str, locale: str | None, base: str, token: str) -> tuple[str, str]:
-    """``(subject, body)`` of a mail, in the language of the recipient. The link keeps the token
-    in the URL fragment, which a browser never sends to a server."""
-    tag = locale if locale in i18n.current().languages else i18n.SOURCE_LANGUAGE
-    link = f"{base}/{'reset' if kind == 'reset' else 'invite'}#{token}"
-    return _text(tag, f"mail.{kind}.subject"), _text(tag, f"mail.{kind}.body").replace("{link}", link)
+def _dispatch(name: str, event: object) -> None:
+    from ..event_manager import get_event_manager
+
+    get_event_manager().dispatch(name, event)
 
 
 def _issue(cur, user_id: int, kind: str) -> str:
@@ -152,11 +157,7 @@ def _mailing(conn, panel_origin: str, work: Callable):
     if outgoing is None:
         slot.release()
     else:
-        def send() -> None:
-            subject, body = compose(outgoing.kind, outgoing.locale, base, outgoing.token)
-            mail.send(relay, outgoing.to, subject, body, require_tls=True)
-
-        slot.submit(send)
+        slot.submit(lambda: _send_account_mail(relay, base, outgoing))
     purge_expired(conn)
     return value
 
@@ -202,10 +203,11 @@ def invite(conn, username: str, role: str, locale: str | None, *, actor: Actor, 
             raise AccessError("username already exists", code="USERNAME_TAKEN") from None
         user = User(id=cur.lastrowid, username=username, role=role, is_active=True, ui_locale=tag,
                     invite_status="open")
-        return user, _Mail(username, "invite", tag, _issue(cur, user.id, "invite"))
+        return user, _Mail(username, "invite", tag, _issue(cur, user.id, "invite"), user.id)
 
     user = _mailing(conn, panel_origin, work)
     _audit("invite_sent", user.id, actor)
+    _dispatch("account_invite_after", AccountInvitedEvent(user_id=user.id, actor_user_id=_actor_id(actor), resent=False))
     return user
 
 
@@ -227,10 +229,11 @@ def resend(conn, user_id: int, *, actor: Actor, panel_origin: str) -> None:
         if not row["is_active"]:
             raise AccessError("this account is inactive", code="USER_INACTIVE")
         account = _account(cur, user_id)
-        return None, _Mail(account["username"], "invite", account["ui_locale"], _issue(cur, user_id, "invite"))
+        return None, _Mail(account["username"], "invite", account["ui_locale"], _issue(cur, user_id, "invite"), user_id)
 
     _mailing(conn, panel_origin, work)
     _audit("invite_sent", user_id, actor)
+    _dispatch("account_invite_after", AccountInvitedEvent(user_id=user_id, actor_user_id=_actor_id(actor), resent=True))
 
 
 # Tables whose rows go with the account by its own right: the account's tokens, sessions and launches.
@@ -264,6 +267,7 @@ def revoke(conn, user_id: int, *, actor: Actor) -> None:
 
     _in_transaction(conn, work)
     _audit("invite_revoked", user_id, actor)
+    _dispatch("account_invite_revoke_after", AccountInviteRevokedEvent(user_id=user_id, actor_user_id=_actor_id(actor)))
 
 
 def reset_refusal(row: dict, username: str) -> AccessError | None:
@@ -292,10 +296,12 @@ def send_reset(conn, user_id: int, *, actor: Actor, panel_origin: str) -> None:
         if refusal := reset_refusal(row, _account_name(cur, user_id) or ""):  # the name, read under the lock
             raise refusal
         account = _account(cur, user_id)
-        return None, _Mail(account["username"], "reset", account["ui_locale"], _issue(cur, user_id, "reset"))
+        return None, _Mail(account["username"], "reset", account["ui_locale"], _issue(cur, user_id, "reset"), user_id)
 
     _mailing(conn, panel_origin, work)
     _audit("password_reset_requested", user_id, actor)
+    _dispatch("account_password_reset_request_after",
+              AccountPasswordResetRequestedEvent(user_id=user_id, actor_user_id=_actor_id(actor)))
 
 
 def request_reset(conn, username: str, *, panel_origin: str) -> bool:
@@ -329,7 +335,7 @@ def request_reset(conn, username: str, *, panel_origin: str) -> bool:
             return None, None
         if account["username"] != username:  # renamed between the lookup and the lock (SEC-7)
             return None, None
-        return row["id"], _Mail(account["username"], "reset", account["ui_locale"], _issue(cur, row["id"], "reset"))
+        return row["id"], _Mail(account["username"], "reset", account["ui_locale"], _issue(cur, row["id"], "reset"), row["id"])
 
     try:
         user_id, outgoing = _in_transaction(conn, work)
@@ -340,13 +346,11 @@ def request_reset(conn, username: str, *, panel_origin: str) -> bool:
         slot.release()
         return False
 
-    def send() -> None:
-        subject, body = compose("reset", outgoing.locale, base, outgoing.token)
-        mail.send(relay, outgoing.to, subject, body, require_tls=True)
-
-    slot.submit(send)
+    slot.submit(lambda: _send_account_mail(relay, base, outgoing))
     purge_expired(conn)
     _audit("password_reset_requested", user_id, None)
+    _dispatch("account_password_reset_request_after",
+              AccountPasswordResetRequestedEvent(user_id=user_id, actor_user_id=None))
     return True
 
 
@@ -438,6 +442,7 @@ def confirm_reset(conn, token: str, password: str) -> None:
 
     user_id = _in_transaction(conn, work)
     _audit("password_reset_done", user_id, None)
+    _dispatch("account_password_reset_after", AccountPasswordResetEvent(user_id=user_id))
 
 
 def accept_invite(conn, token: str, password: str) -> tuple[Session, str]:
@@ -458,6 +463,7 @@ def accept_invite(conn, token: str, password: str) -> tuple[Session, str]:
 
     user, signed_in = _in_transaction(conn, work)
     _audit("invite_accepted", user.id, None)
+    _dispatch("account_invite_accept_after", AccountInviteAcceptedEvent(user_id=user.id))
     return signed_in
 
 

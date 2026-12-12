@@ -16,6 +16,10 @@ _LOCAL_COMMANDS = frozenset({
     "mo:li", "mo:en", "mo:di", "mo:va", "ma:mo", "ru",
 })
 
+# Commands that run in the container (proxied) but skip bootstrap(): they read only files,
+# so no module config is resolved, no DB is opened and no startup observer runs (SEC-2).
+_NO_BOOTSTRAP_COMMANDS = frozenset({"mail:preview", "ma:pr"})
+
 # Commands that need an interactive TTY (OAuth flows, onboarding prompts)
 _INTERACTIVE_COMMANDS = frozenset({
     "admin", "credential:refresh", "setup:upgrade",
@@ -131,6 +135,7 @@ def _register_framework_commands() -> None:
     from .doctor import DoctorCommand
     from .install import InstallCommand
     from .limits import LimitsPruneCommand, OutboxPruneCommand
+    from .mail import MailPreviewCommand
     from .module import (
         MakeModuleCommand,
         ModuleDisableCommand,
@@ -169,6 +174,7 @@ def _register_framework_commands() -> None:
         CredentialLimitsCommand, CredentialWebLoginCommand,
         CapabilityMintCommand, CapabilityRevokeCommand,
         LimitsPruneCommand, OutboxPruneCommand, SchedulerTickCommand, ToolSyncCatalogCommand,
+        MailPreviewCommand,
         *ACCESS_COMMANDS,
     ]:
         register_command(cmd_cls())
@@ -265,7 +271,7 @@ def main() -> None:
 
     # Phase 1: Bootstrap module commands (skip for local commands that don't need modules)
     cmd = _get_command(sys.argv[1:])
-    if cmd not in _LOCAL_COMMANDS:
+    if cmd not in _LOCAL_COMMANDS and cmd not in _NO_BOOTSTRAP_COMMANDS:
         from ..bootstrap import bootstrap
         from ..dependency_resolver import DisabledDependencyError
 
