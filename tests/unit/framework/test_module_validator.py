@@ -623,3 +623,26 @@ class TestMalformedManifestValuesAreReportedNotCrashes:
                 (mod / "events.json").write_text(json.dumps({"some_event_after": bad}))
                 validate_module(mod)  # must not raise
         validate_all(tmp_path / f"m{len(bad_values) - 1}", tmp_path / "no-such-dir")
+
+
+class TestMailTemplates:
+    """di.json `mail_templates`: checked by the same loader the send path uses (D-MAIL-1)."""
+
+    GOOD = '<html><body><a href="${link}">${button}</a></body></html>'
+
+    def _module(self, tmp_path: Path, decl: object, layout: str = GOOD) -> Path:
+        from tests.module_writer import write_module
+
+        return write_module(tmp_path, "acme_mail", di_json={"mail_templates": decl},
+                            **{"mail/account.html": layout})
+
+    def test_a_good_layout_passes(self, tmp_path):
+        assert validate_module(self._module(tmp_path, {"account": {"html": "mail/account.html"}})) == []
+
+    def test_a_refused_layout_fails_with_its_reason(self, tmp_path):
+        mod = self._module(tmp_path, {"account": {"html": "mail/account.html"}}, layout="<p>${link}</p>")
+        assert any("mail_templates" in e and "<a href" in e for e in validate_module(mod))
+
+    def test_an_unknown_key_fails(self, tmp_path):
+        mod = self._module(tmp_path, {"welcome": {"html": "mail/account.html"}})
+        assert any("'mail_templates' must be an object" in e for e in validate_module(mod))

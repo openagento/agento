@@ -32,7 +32,7 @@ modules/
 | Directory | Purpose | Used By |
 |-----------|---------|---------|
 | `module.json` | Tool definitions with field schemas | Toolbox (registers MCP tools) |
-| `di.json` | Channel, workflow, runtime, onboarding class bindings | Bootstrap (populates registries) |
+| `di.json` | Channel, workflow, runtime, onboarding class bindings; `mail_templates` (the account mail layout, [account-mail.md](../development/account-mail.md)) | Bootstrap (populates registries), `web` (mail layout) |
 | `system.json` | Config field schemas with types and labels | Config resolver (3-level fallback) |
 | `events.json` | Event observer declarations | Bootstrap (wires observers) |
 | `acl.json` | Admin panel leaves and scoped operations (see below) | `web` (route `acl`), role grants, `module:validate` |

@@ -10,6 +10,7 @@ _spec.loader.exec_module(check)
 KIT = json.loads((ROOT / "frontend/packages/miniapp-kit/package.json").read_text())["version"]
 FULL = {"agento/framework/web/panel/index.html", "agento/framework/web/panel/assets/index-x.js",
         "agento/modules/miniapps/skills/miniapp-ui/SKILL.md", *check.CATALOGS,
+        "agento/framework/access/templates/account_mail.html",
         *(f"agento/framework/web/miniapp-ui/{KIT}/{f}" for f in
           ("agento-ui.css", "agento-ui.js", "agento-bridge.js", "fonts/inter-latin-400-normal.woff2"))}
 

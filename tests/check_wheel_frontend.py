@@ -18,7 +18,8 @@ CATALOGS = [f"agento/framework/i18n/{namespace}/{name}.json"
 
 def missing(names: set[str]) -> list[str]:
     kit = json.loads((ROOT / "frontend/packages/miniapp-kit/package.json").read_text())["version"]
-    want = ["agento/framework/web/panel/index.html", "agento/modules/miniapps/skills/miniapp-ui/SKILL.md"]
+    want = ["agento/framework/web/panel/index.html", "agento/modules/miniapps/skills/miniapp-ui/SKILL.md",
+            "agento/framework/access/templates/account_mail.html"]
     want += [f"agento/framework/web/miniapp-ui/{kit}/{f}" for f in
              ("agento-ui.css", "agento-ui.js", "agento-bridge.js", "fonts/inter-latin-400-normal.woff2")]
     out = [n for n in [*want, *CATALOGS] if n not in names]

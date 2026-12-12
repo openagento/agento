@@ -182,6 +182,7 @@ class TestShortcutPatternCompliance:
             "_LOCAL_COMMANDS": cli._LOCAL_COMMANDS,
             "_INTERACTIVE_COMMANDS": cli._INTERACTIVE_COMMANDS,
             "_MAYBE_INTERACTIVE_COMMANDS": cli._MAYBE_INTERACTIVE_COMMANDS,
+            "_NO_BOOTSTRAP_COMMANDS": cli._NO_BOOTSTRAP_COMMANDS,
         }
         drift = [
             (set_name, cmd.name, cmd.shortcut)

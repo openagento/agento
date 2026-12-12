@@ -70,6 +70,7 @@
 | `config:schema [module] [--json]` | Show config field definitions from system.json |
 | `config:resolve <module> [--scope=S] [--scope-id=N] [--json]` | Resolve effective config values with source info |
 | **Panel users, roles and grants** | |
+| `mail:preview <invite\|reset> [--locale TAG] [--format html\|text\|eml]` (`ma:pr`) | Print an account mail with a fake link; reads files only ([details](mail.md)) |
 | `user:create <username> [--role R]` | Create a panel user; password from a prompt or stdin, never argv ([details](user.md)) |
 | `user:list` / `user:set-role <u> <role>` / `user:activate <u>` / `user:deactivate <u>` / `user:password <u>` / `user:rename <old> <new>` | Manage panel users; a role change or deactivation ends their sessions and launches ([details](user.md)) |
 | `role:list` / `role:create <code> --label L` / `role:delete <code>` | List, create or delete panel roles; `admin` and `user` are built in ([details](role.md)) |

@@ -101,6 +101,12 @@ class FakeSMTP:
     def __exit__(self, *exc):
         return False
 
+    def quit(self):
+        return (221, b"Bye")
+
+    def close(self):
+        pass
+
     def starttls(self, *, context=None):
         if not type(self).offers_starttls:
             raise smtplib.SMTPNotSupportedError("STARTTLS extension not supported by server.")
