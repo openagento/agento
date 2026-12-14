@@ -9,6 +9,7 @@ contact, and the two cross-language guards (ENV key parity, rate-limit hold vs H
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import re
 from pathlib import Path
@@ -152,6 +153,7 @@ def test_comments_lane_writes_job_with_requester(int_db_config, github_env):
     assert row["idempotency_key"] == _comments_key(T3, [("review", 501)])
     assert row["requester_key"] == f"github:login:{REV}"
     assert row["requester_trust"] == "account"
+    assert json.loads(row["requester_meta"])["display_name"] == REV
     assert row["priority"] == 50
 
 

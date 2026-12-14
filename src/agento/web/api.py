@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from agento.framework import i18n, mail
-from agento.framework.access import account_flows, accounts, launches, sessions
+from agento.framework.access import account_flows, accounts, identity, launches, sessions
 from agento.framework.access.passwords import dummy_verify
 
 from . import app_path, security
@@ -348,7 +348,7 @@ def _access_error(exc: accounts.AccessError) -> Response:
 
 # A refusal that is not a plain bad request: the server cannot mail now, or the account is in the wrong state.
 _STATUS_OF_CODE = {"MAIL_BUSY": 503, "MAIL_NOT_CONFIGURED": 409, "NOT_INVITED": 409, "USER_INACTIVE": 409,
-                   "ACCOUNT_IN_USE": 409}
+                   "ACCOUNT_IN_USE": 409, "IDENTITY_TAKEN": 409, "ACCOUNT_PENDING": 409}
 
 
 def _actor(req: Request) -> accounts.Actor:
@@ -560,6 +560,52 @@ def profile_password(req: Request) -> Response:
     return refused or Response(200, {})
 
 
+def _identity_json(row: dict) -> dict:
+    return {**row, "created_at": _iso(row["created_at"])}
+
+
+def admin_list_identities(req: Request) -> Response:
+    """GET /api/admin/users/<id>/identities: the user's channel mappings, labelled from job history."""
+    try:
+        rows = identity.list_identities(req.conn, int(req.params["id"]), actor=_actor(req))
+    except accounts.AccessError as exc:
+        return _access_error(exc)
+    return Response(200, [_identity_json(r) for r in rows])
+
+
+def admin_map_identity(req: Request) -> Response:
+    """POST /api/admin/users/<id>/identities: 201 when the mapping is new, 200 on a repeat."""
+    try:
+        row, linked, created = identity.map_identity(req.conn, int(req.params["id"]), _body(req).get("requester_key"),
+                                                     actor=_actor(req))
+    except accounts.AccessError as exc:
+        return _access_error(exc)
+    return Response(201 if created else 200, {"identity": _identity_json(row), "linked": linked})
+
+
+def admin_unmap_identity(req: Request) -> Response:
+    try:
+        moved = identity.unmap_identity(req.conn, int(req.params["id"]), int(req.params["iid"]), actor=_actor(req))
+    except accounts.AccessError as exc:
+        return _access_error(exc)
+    return Response(200, {"moved": moved})
+
+
+def admin_requesters(req: Request) -> Response:
+    """GET /api/admin/requesters?q=: requester keys from job history that no account maps yet."""
+    try:
+        return Response(200, identity.requester_options(req.conn, req.query.get("q", ""), actor=_actor(req)))
+    except accounts.AccessError as exc:
+        return _access_error(exc)
+
+
+def profile_identities(req: Request) -> Response:
+    """GET /api/profile/identities: the caller's own mappings; no job field (SEC-7)."""
+    user_id = req.session.user.id
+    rows = identity.list_identities(req.conn, user_id, actor=_actor(req), own=True)
+    return Response(200, [_identity_json(r) for r in rows])
+
+
 def admin_invite_user(req: Request) -> Response:
     body = _body(req)
     locale = body.get("locale")
@@ -724,6 +770,7 @@ ROUTES: list[Route] = [
     _r("GET", "/api/panel/bootstrap", panel_bootstrap, auth="login", acl="anonymous"),
     _r("GET", r"/api/panel/i18n/(?P<tag>[A-Za-z0-9-]{2,35})", panel_catalog, acl="self", revalidates=True),
     _r("PATCH", "/api/profile/locale", set_profile_locale, json_body=True, acl="self"),
+    _r("GET", "/api/profile/identities", profile_identities, acl="self"),
     _r("GET", "/api/agent-views", agent_views, acl="self"),
     _r("POST", r"/api/tools/(?P<name>[a-z0-9_]+):invoke", invoke, json_body=True, acl="self"),
     _r("GET", "/api/launches", list_launches, acl="self"),
@@ -738,6 +785,12 @@ ROUTES: list[Route] = [
     _r("POST", r"/api/admin/users/(?P<id>[0-9]{1,10})/invite", admin_resend_invite, acl="admin.users.invite"),
     _r("DELETE", r"/api/admin/users/(?P<id>[0-9]{1,10})", admin_revoke_invite, acl="admin.users.invite"),
     _r("POST", r"/api/admin/users/(?P<id>[0-9]{1,10})/reset", admin_send_reset, acl="admin.users.edit"),
+    _r("GET", r"/api/admin/users/(?P<id>[0-9]{1,10})/identities", admin_list_identities, acl="admin.users"),
+    _r("POST", r"/api/admin/users/(?P<id>[0-9]{1,10})/identities", admin_map_identity, json_body=True,
+       acl="admin.users.edit"),
+    _r("DELETE", r"/api/admin/users/(?P<id>[0-9]{1,10})/identities/(?P<iid>[0-9]{1,10})", admin_unmap_identity,
+       acl="admin.users.edit"),
+    _r("GET", "/api/admin/requesters", admin_requesters, acl="admin.users.edit"),
 ]
 
 # Last: admin_api imports the request types above and adds its routes to ROUTES. Its own module

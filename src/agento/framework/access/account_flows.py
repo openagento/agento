@@ -32,7 +32,7 @@ from ..events import (
     AccountPasswordResetRequestedEvent,
 )
 from ..toolbox_capability import token_hash
-from . import account_mail, accounts
+from . import account_mail, accounts, identity
 from .accounts import (
     USERNAME_RE,
     AccessError,
@@ -203,11 +203,13 @@ def invite(conn, username: str, role: str, locale: str | None, *, actor: Actor, 
             raise AccessError("username already exists", code="USERNAME_TAKEN") from None
         user = User(id=cur.lastrowid, username=username, role=role, is_active=True, ui_locale=tag,
                     invite_status="open")
+        writer.queue(cur, user.id, emails=(username,))
         return user, _Mail(username, "invite", tag, _issue(cur, user.id, "invite"), user.id)
 
-    user = _mailing(conn, panel_origin, work)
-    _audit("invite_sent", user.id, actor)
-    _dispatch("account_invite_after", AccountInvitedEvent(user_id=user.id, actor_user_id=_actor_id(actor), resent=False))
+    with identity.writing(conn, "invite") as writer:
+        user = _mailing(conn, panel_origin, work)
+        _audit("invite_sent", user.id, actor)
+        _dispatch("account_invite_after", AccountInvitedEvent(user_id=user.id, actor_user_id=_actor_id(actor), resent=False))
     return user
 
 
@@ -236,8 +238,8 @@ def resend(conn, user_id: int, *, actor: Actor, panel_origin: str) -> None:
     _dispatch("account_invite_after", AccountInvitedEvent(user_id=user_id, actor_user_id=_actor_id(actor), resent=True))
 
 
-# Tables whose rows go with the account by its own right: the account's tokens, sessions and launches.
-_OWN_ROWS = {"account_token", "session", "launch"}
+# Tables whose rows go with the account by its own right: its tokens, sessions, launches and channel mappings.
+_OWN_ROWS = {"account_token", "session", "launch", "user_identity"}
 
 
 def _referenced(cur, user_id: int) -> bool:
@@ -263,11 +265,15 @@ def revoke(conn, user_id: int, *, actor: Actor) -> None:
             raise AccessError("this account was not invited", code="NOT_INVITED")
         if _referenced(cur, user_id):
             raise AccessError("this account is used by other data", code="ACCOUNT_IN_USE")
+        cur.execute("SELECT requester_key FROM user_identity WHERE user_id = %s FOR UPDATE", (user_id,))
+        keys = tuple(r["requester_key"] for r in cur.fetchall())
+        writer.queue(cur, user_id, keys=keys, emails=(_account_name(cur, user_id),), linked_to=user_id)
         cur.execute("DELETE FROM `user` WHERE id = %s", (user_id,))
 
-    _in_transaction(conn, work)
-    _audit("invite_revoked", user_id, actor)
-    _dispatch("account_invite_revoke_after", AccountInviteRevokedEvent(user_id=user_id, actor_user_id=_actor_id(actor)))
+    with identity.writing(conn, "revoke") as writer:
+        _in_transaction(conn, work)
+        _audit("invite_revoked", user_id, actor)
+        _dispatch("account_invite_revoke_after", AccountInviteRevokedEvent(user_id=user_id, actor_user_id=_actor_id(actor)))
 
 
 def reset_refusal(row: dict, username: str) -> AccessError | None:
@@ -552,11 +558,14 @@ def bulk_set_role(conn, ids: list[int], role: str, *, actor: Actor) -> list[dict
 def edit_user(conn, user_id: int, *, actor: Actor, **fields) -> tuple[bool, accounts.User]:
     """An admin edit from the panel (``accounts.update_user``), with one audit line for each name or
     password it changed (DECISIONS.md D-ACCOUNT-6). Returns (the user's sessions ended, the user)."""
-    renamed, password_set, user = accounts.update_user(conn, user_id, actor=actor, **fields)
-    if renamed:
-        _audit("user_renamed", user_id, actor)
-    if password_set:
-        _audit("password_set_by_admin", user_id, actor)
+    def audit(result) -> None:
+        renamed, password_set, _ = result
+        if renamed:
+            _audit("user_renamed", user_id, actor)
+        if password_set:
+            _audit("password_set_by_admin", user_id, actor)
+
+    renamed, password_set, user = accounts.update_user(conn, user_id, actor=actor, after_commit=audit, **fields)
     return renamed or password_set or fields.get("role") is not None or fields.get("active") is False, user
 
 
@@ -573,10 +582,12 @@ def rename_user(conn, old: str, new: str) -> None:
         _check_actor(cur, _lock_users(cur, "id = %s", (found["id"],)), None, "")
         if _account_name(cur, found["id"]) != old:  # renamed or removed since the lookup (SEC-7)
             raise AccessError("user not found", code="USER_NOT_FOUND")
-        _rename(cur, found["id"], new)
+        if _rename(cur, found["id"], new) is not None:
+            writer.queue(cur, found["id"], emails=(old, new))
         _revoke_sessions(cur, found["id"])
         _revoke_launches(cur, found["id"])
         _delete_tokens(cur, found["id"])
         return found["id"]
 
-    _audit("user_renamed", _in_transaction(conn, work), None)
+    with identity.writing(conn, "rename") as writer:
+        _audit("user_renamed", _in_transaction(conn, work), None)

@@ -251,6 +251,22 @@ class TestRequester:
         assert r_trust == "account"
         assert json.loads(r_meta) == {"basis": "comment_author"}
 
+    @patch("agento.framework.publisher.resolve_for_insert", return_value=7)
+    @patch("agento.framework.publisher.get_connection")
+    def test_resolved_link_is_written_after_the_insert(self, mock_get_conn, mock_resolve, sample_config):
+        mock_conn, mock_cursor = _mock_connection(rowcount=1)
+        mock_cursor.fetchone.return_value = None
+        mock_cursor.lastrowid = 41
+        mock_get_conn.return_value = mock_conn
+
+        publish(sample_config, AgentType.TODO, "jira", "key:l", reference_id="AI-3",
+                requester=JobRequester(key="jira:acct-1"))
+
+        calls = [c[0] for c in mock_cursor.execute.call_args_list]
+        update = next(i for i, c in enumerate(calls) if c[0].startswith("UPDATE job SET requester_user_id"))
+        assert calls[update][1] == (7, 41)
+        assert update > next(i for i, c in enumerate(calls) if "INSERT INTO job" in c[0])
+
     @patch("agento.framework.publisher.get_connection")
     def test_requester_does_not_change_idempotency_key_param(self, mock_get_conn, sample_config):
         mock_conn, mock_cursor = _mock_connection(rowcount=1)

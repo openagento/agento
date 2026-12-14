@@ -166,3 +166,50 @@ def test_set_role_on_unknown_user_exits(mock_connect, monkeypatch):
     cmd = access.UserSetRoleCommand()
     with pytest.raises(SystemExit):
         cmd.execute(_parse(cmd, ["ghost", "admin"]))
+
+
+@pytest.mark.parametrize("argv", [[], ["--days", "3", "--pending"], ["--user", "a", "--days", "1"], ["--days", "0"]])
+def test_link_requesters_mode_required(argv):
+    with pytest.raises(SystemExit) as exit_:
+        _parse(access.UserLinkRequestersCommand(), argv)
+    assert exit_.value.code == 2
+
+
+@patch.object(access, "_connect")
+def test_link_requesters_dry_run_passes_flag(mock_connect, monkeypatch, capsys):
+    relink_pending = MagicMock(return_value={"jira": {"linked": 2, "unlinked": 0, "unchanged": 1}})
+    monkeypatch.setattr(access.identity, "relink_pending", relink_pending)
+    cmd = access.UserLinkRequestersCommand()
+    cmd.execute(_parse(cmd, ["--pending", "--dry-run"]))
+    assert relink_pending.call_args.kwargs == {"dry_run": True}
+    assert capsys.readouterr().out == "jira: linked 2, unlinked 0, unchanged 1\n"
+
+
+def test_cron_json_has_identity_relink():
+    import json
+    from pathlib import Path
+
+    import agento.framework as fw
+
+    jobs = json.loads((Path(fw.__file__).parent / "cron.json").read_text())["jobs"]
+    assert {"name": "identity_relink", "schedule": "* * * * *", "command": "user:link-requesters --pending"} in jobs
+
+
+@pytest.mark.usefixtures("piped_password")
+@patch.object(access, "_connect")
+def test_user_create_plain_name_warns(mock_connect, monkeypatch, capsys):
+    monkeypatch.setattr(accounts, "create_user", MagicMock(return_value=accounts.User(1, "root", "admin", True)))
+    cmd = access.UserCreateCommand()
+    cmd.execute(_parse(cmd, ["root", "--role", "admin"]))
+    assert capsys.readouterr().err == ("warning: 'root' is not an e-mail address; its jobs never link by e-mail"
+                                       " (map them with user:map)\n")
+
+
+@patch.object(access, "_connect")
+def test_user_list_marks_plain_name(mock_connect, monkeypatch, capsys):
+    monkeypatch.setattr(accounts, "list_users", lambda conn: [accounts.User(1, "root", "admin", True),
+                                                            accounts.User(2, "a@example.com", "user", True)])
+    cmd = access.UserListCommand()
+    cmd.execute(_parse(cmd, []))
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].endswith("(not an email)") and not out[1].endswith("(not an email)")

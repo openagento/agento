@@ -10,6 +10,7 @@ operator at the CLI or TUI: no actor check.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import pymysql
@@ -234,16 +235,17 @@ def _check_mailbox_name(username: object) -> None:
         raise AccessError("use one e-mail address", code="USERNAME_INVALID")
 
 
-def _rename(cur, user_id: int, username: str) -> bool:
-    """Write the new name of a locked account. False when it is already the name: nothing to write."""
+def _rename(cur, user_id: int, username: str) -> str | None:
+    """Write the new name of a locked account: the old name, or None when it is already the name."""
     cur.execute("SELECT username FROM `user` WHERE id = %s FOR UPDATE", (user_id,))
-    if cur.fetchone()["username"] == username:
-        return False
+    old = cur.fetchone()["username"]
+    if old == username:
+        return None
     try:
         cur.execute("UPDATE `user` SET username = %s WHERE id = %s", (username, user_id))
     except pymysql.err.IntegrityError:
         raise AccessError("username already exists", code="USERNAME_TAKEN") from None
-    return True
+    return old
 
 
 def _verify_own_password(cur, user_id: int, given: object) -> None:
@@ -273,12 +275,23 @@ def _hash(password: str) -> str:
 
 
 def create_user(conn, username: str, role: str, password: str | None, *, actor: Actor | None = None) -> User:
-    _check_username(username)
+    """A new account. From the panel the name is one e-mail address (Q6); the CLI still takes a plain name,
+    whose jobs never link (CODE-5). The account's earlier jobs link to it by email (identity.py)."""
+    from . import identity
+
+    if actor is None:
+        _check_username(username)
+    else:
+        _check_mailbox_name(username)
     password_hash = _hash(password) if password is not None else None
     ui_locale = i18n.account_language(conn)
 
     def work(cur):
         _lock_actor_and(cur, actor, leaf="admin.users.create")
+        if password_hash is not None:
+            # Who chooses the password holds the address's linked reads (D-IDENTITY-3): only admin; a delegated
+            # creator invites, so the mailbox owner accepts (owner, 2026-12-14).
+            _admin_only(actor)
         _check_role(cur, role)
         _require_assign(cur, actor, role)
         try:
@@ -290,9 +303,11 @@ def create_user(conn, username: str, role: str, password: str | None, *, actor: 
             if exc.args[0] == _ER_NO_REFERENCED_ROW:
                 raise AccessError("unknown role", code="ROLE_UNKNOWN") from None
             raise AccessError("username already exists", code="USERNAME_TAKEN") from None
-        return User(id=cur.lastrowid, username=username, role=role, is_active=True, ui_locale=ui_locale)
+        writer.queue(cur, cur.lastrowid, emails=(username,))
+        return User(id=writer.user_id, username=username, role=role, is_active=True, ui_locale=ui_locale)
 
-    return _in_transaction(conn, work)
+    with identity.writing(conn, "create") as writer:
+        return _in_transaction(conn, work)
 
 
 def get_user(conn, user_id: int) -> User | None:
@@ -361,12 +376,16 @@ def _require_target(locked: dict[int, dict], user_id: int) -> dict:
 
 def update_user(conn, user_id: int, *, role: str | None = None, active: bool | None = None,
                 password: str | None = None, username: str | None = None, current_password: str | None = None,
-                actor: Actor | None = None) -> tuple[bool, bool, User]:
+                actor: Actor | None = None,
+                after_commit: Callable[[tuple[bool, bool, User]], None] | None = None) -> tuple[bool, bool, User]:
     """Apply every given field in one transaction: all of them or none. A new name or password needs an
     admin actor who types their own password (``current_password``, DECISIONS.md D-ACCOUNT-6): whoever holds
     an account's password or mailbox holds its per-user rights, which no role check bounds.
     Returns ``(renamed, password_set, the user as written)``: read in the same transaction, so a revoke
-    that runs after the commit cannot turn a done edit into an error."""
+    that runs after the commit cannot turn a done edit into an error. ``after_commit(result)`` runs right after
+    the commit (the audit line), before a rename relinks the jobs of both names (identity.py)."""
+    from . import identity
+
     if active is not None and not isinstance(active, bool):
         raise AccessError("is_active must be a boolean", code="INVALID_REQUEST")
     takeover = username is not None or password is not None
@@ -390,7 +409,10 @@ def update_user(conn, user_id: int, *, role: str | None = None, active: bool | N
             raise AccessError("change your own account on the profile page", code="SELF_EDIT")
         if refusal is not None:
             raise refusal
-        renamed = username is not None and _rename(cur, user_id, username)
+        old = _rename(cur, user_id, username) if username is not None else None
+        renamed = old is not None
+        if renamed and writer is not None:
+            writer.queue(cur, user_id, emails=(old, username))
         if (role is not None and role != "admin") or active is False:
             _ensure_admin_remains(locked, {user_id})
         if role is not None:
@@ -413,7 +435,17 @@ def update_user(conn, user_id: int, *, role: str | None = None, active: bool | N
                     (user_id,))  # the list's status: a renamed pending invite is "expired" here too
         return renamed, password_hash is not None, _user(cur.fetchone())
 
-    return _in_transaction(conn, work)
+    def run():
+        result = _in_transaction(conn, work)
+        if after_commit is not None:
+            after_commit(result)
+        return result
+
+    if username is None:
+        writer = None
+        return run()
+    with identity.writing(conn, "rename") as writer:
+        return run()
 
 
 def set_ui_locale(conn, user_id: int, tag: str) -> None:

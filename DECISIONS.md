@@ -78,6 +78,70 @@ connector tool is `{connector}__{normalized}`, and a `module.json` tool name mus
 
 ---
 
+## 2026-12-13 — Requester user link (D-IDENTITY-1 to D-IDENTITY-4)
+
+Owner (2026-12-13, grilling session) asked that the jobs and conversations of a person in Jira,
+GitHub, Bitbucket or mail link to that person's panel account. The answers are quoted below. See
+[docs/config/identity.md](docs/config/identity.md) and
+[docs/architecture/conversation-access.md](docs/architecture/conversation-access.md#a-linked-requester).
+
+### D-IDENTITY-1 — A link gives reader rights, nothing more
+
+- The link is `job.requester_user_id`. The conversation owner stays NULL (Q2: "ok").
+- A linked user reads the conversation and may unblock a stuck turn, the rights every non-owner
+  reader has ([conversation-access.md](docs/architecture/conversation-access.md)). Post, rename, pin,
+  archive and delete stay with the owner, an admin or `conversation.channel_write` (Q1, narrowed by
+  Q9 "b": "write still needs `conversation.channel_write`").
+- A channel with its own `conversation_access` rule decides alone; a link adds nothing there. A
+  `user:<id>` key only records who asked and grants no read ("A: … Anna is removed from a schedule
+  and loses read, as today").
+- Read time checks the view's flag again, so turning it off removes read at once ("B: … with no
+  relink").
+
+### D-IDENTITY-2 — One rule, in one order
+
+`identity.decide`: a `user:<id>` key links to that user; else, with `agent_view/identity/link_requesters`
+off, no link; else a mapping (`user_identity`) wins; else the e-mail links, and only for `account` or
+`domain` trust (Q3: "ok"; Q8: "ok"). The flag is per agent_view and off by default (Q5: "ok"). A publish
+runs the rule at its INSERT and does not take the `agento.identity` named lock (only the row locks of its
+`FOR SHARE` reads). Every identity writer (map, unmap, rename, create,
+invite) runs it under one named lock. Its relink is batches of one value each (a key, an e-mail, the old
+user), each one locking read in id order and its own commit, with the progress in the queued row; a cron
+repair (`user:link-requesters --pending`) finishes a relink that failed or a crash left (SCL-1). A read
+is one locking read forced on its value's index (a `--days` sweep: on the primary key, one id window a batch), with
+only that equality in SQL, so it examines and locks at most one batch of its own value and waits for a publish of
+that value that is not committed yet (CODE-8, SCL-1). For this, `job.requester_key` and `requester_email` are
+byte-exact (`utf8mb4_0900_bin`, migration 065): with the old case- and accent-insensitive index, a relink of `ia@…`
+locked and waited on a job of `ïa@…` (owner decision 2026-12-14, option 1 of the round-10 escalation). The admin
+requester search keeps its fuzzy match with an explicit `utf8mb4_0900_ai_ci`. The repair has no agent_view filter
+(owner: not needed), so a lock never has to be limited to one view. A mapping links all earlier jobs too
+("once we assign … mapping … all previous jobs, conversations should be linked to that user").
+
+### D-IDENTITY-3 — An admin-typed e-mail is trusted
+
+The username is the e-mail (D-ACCOUNT-1). An address that an admin types, or that an invitation
+proved, links with no verified flag (Q7: "ok"; create and invite also link: "yes"). A verified flag
+is a follow-up (ROADMAP.md). Only admin may create an account with a password: a delegated holder of
+`admin.users.create` creates one with no password (usable only after an admin sets one), and onboards a
+person with the invitation (`admin.users.invite`), so only the mailbox owner can sign in to the address's
+linked reads (owner, 2026-12-14: "Non-admin creators only invite"). An account created before this rule has
+no record of its creator: the upgrade note asks the admin to check the user list before turning the flag on,
+in place of a creator mark on each account (the owner chose this rule over that mark). **Accepted risk**
+(owner, 2026-12-14: "Accept the risk and ship"): such an old account, made with a password by a delegated
+creator, reads its e-mail's conversations once the flag is on; the list cannot show who set the password.
+Listed in [zero-trust.md](docs/architecture/zero-trust.md#known-exceptions-and-debt).
+
+### D-IDENTITY-4 — A mapping is admin only
+
+Only the admin role maps or unmaps a channel account (D-ACCOUNT-6 applied): `user:map` /
+`user:unmap` in the CLI and the Channels section of Edit user in the panel (Q4: "admin could edit
+user profile and see channel mappings section and assign Jira account id from select with search").
+The options are the requester keys that jobs already used and no user holds. `user:create` keeps a
+plain name at the CLI with a warning (CODE-5); the panel needs an address. A plain name never links by
+e-mail (Q6: "ok"); a mapping still links it.
+
+---
+
 ## 2026-12-03 — Account management (D-ACCOUNT-1 to D-ACCOUNT-6)
 
 Owner (2026-12-03) asked for: change own

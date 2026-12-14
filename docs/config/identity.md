@@ -119,6 +119,7 @@ Defined in `src/agento/modules/agent_view/system.json`:
 | `agent_view/identity/ssh_known_hosts` | `textarea` | Optional — pre-populated trust entries. |
 | `agent_view/identity/git_author_name` | `string` | Optional — git commit author `user.name`. Written to `<build_dir>/.gitconfig` `[user]`. |
 | `agent_view/identity/git_author_email` | `string` | Optional — git commit author `user.email`. **Must be a verified email on the target Bitbucket/Git account, or commits will not link to it.** |
+| `agent_view/identity/link_requesters` | `boolean` | Default `false`. Link each job's requester to a panel user (a mapping, or a verified requester e-mail equal to a username). **A linked user reads every channel conversation in this view where they asked for a job**, except in channels with their own access rule. Off removes that read at once. See [user.md](../cli/user.md#requester-links). |
 
 All six support the standard 3-level scope fallback: `agent_view → workspace → default`.
 

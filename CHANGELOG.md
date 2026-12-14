@@ -37,6 +37,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   capability, the same values as the `tool_invocation` row. Lines no longer have `user=…`.
 
 ### Added
+- **Requester user link.** With `agent_view/identity/link_requesters` on (default off), a channel job
+  links to a panel user (`job.requester_user_id`) by an admin's mapping (Edit user → Channels, `user:map`)
+  or, for `account`/`domain` trust, by the e-mail that is the username. The link grants reader rights
+  only. See [docs/config/identity.md](docs/config/identity.md).
+  **Changed:** only admin may create an account with a password (`POST /api/admin/users`); a role with
+  `admin.users.create` gets `FORBIDDEN` for a password and uses the invitation instead (D-IDENTITY-3).
+  Before you turn `link_requesters` on, check the user list: an account that such a role created with a
+  password before this release reads that e-mail's conversations (docs/cli/user.md#requester-links).
+  **Upgrade:** migration `065_requester_user` adds a column and an index to `job`, which is never pruned,
+  and makes `job.requester_key` and `requester_email` byte-exact (`utf8mb4_0900_bin`, so `Abc` and `abc`, or
+  `ïa` and `ia`, or `k` and `k `, are two requesters). The collation change copies the whole `job` table,
+  and writes to `job` wait until the copy ends, so a publish or a worker stops for that time. Run
+  `setup:upgrade` in a maintenance window, with the consumer and the publishers stopped; it also needs
+  disk space for one copy of the table.
 - **MCP gateway (connectors).** The opt-in `mcp_gateway` module keeps a remote MCP server as a
   connector. The toolbox holds its credential, reads its tools and serves them as normal tools (off until
   enabled, reviewed, labelled, audited). Panel page `/connectors`, CLI `connector:*`, hourly sync, ACL leaves

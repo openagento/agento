@@ -34,11 +34,11 @@ set -uo pipefail
 #      limits this address on the artifacts server for one minute.
 #
 # It stops and restarts `web` once (step 5). Step 7 seeds, idempotently, at the agent_view
-# SMOKE_AGENT_VIEW (default: dev_01): the user `e2-smoke-user` (a fresh random password
+# SMOKE_AGENT_VIEW (default: dev_01): the user `e2-smoke-user@example.com` (a fresh random password
 # each run, via stdin), two role grants, two tool gates, the artifact `e2-smoke`, and
 # `e2-smoke` appended to that view's versioned_artifacts/allowed_artifacts; E6 adds the
 # miniapp artifact `e6-smoke` (with a miniapp.json; the smoke approves it through the API),
-# `e2-smoke-user` as a member with edit on both artifacts (D-MINIAPP-3), and a Basic credential
+# `e2-smoke-user@example.com` as a member with edit on both artifacts (D-MINIAPP-3), and a Basic credential
 # (fresh random password each run) on `e2-smoke`.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -220,9 +220,9 @@ python3 -c 'import secrets; print(secrets.token_urlsafe(18))' > "$SEED/pw"
 if [ -z "$VIEW_ID" ]; then
   bad "agent_view '$VIEW' not found (set SMOKE_AGENT_VIEW)"
 else
-  docker exec -i "$CRON" $RUN user:create e2-smoke-user --role user < "$SEED/pw" >/dev/null 2>&1 \
-    || docker exec -i "$CRON" $RUN user:password e2-smoke-user < "$SEED/pw" >/dev/null
-  docker exec "$CRON" $RUN user:set-role e2-smoke-user user >/dev/null
+  docker exec -i "$CRON" $RUN user:create e2-smoke-user@example.com --role user < "$SEED/pw" >/dev/null 2>&1 \
+    || docker exec -i "$CRON" $RUN user:password e2-smoke-user@example.com < "$SEED/pw" >/dev/null
+  docker exec "$CRON" $RUN user:set-role e2-smoke-user@example.com user >/dev/null
   docker exec "$CRON" $RUN grant:add --role user --tool versioned_artifact_get_current --agent-view "$VIEW" >/dev/null
   docker exec "$CRON" $RUN grant:add --role user --operation artifact.launch --agent-view "$VIEW" >/dev/null
   for tool in versioned_artifact versioned_artifact_get_current; do
@@ -262,7 +262,7 @@ process.exit(0);'
   esac
   # Preview and Approve need `edit` on the app (D-MINIAPP-3): the smoke user is a member with edit.
   for code in e2-smoke e6-smoke; do
-    sql "INSERT IGNORE INTO miniapp_member (artifact_code, user_id, can_edit) SELECT '$code', id, 1 FROM \`user\` WHERE username = 'e2-smoke-user'" >/dev/null
+    sql "INSERT IGNORE INTO miniapp_member (artifact_code, user_id, can_edit) SELECT '$code', id, 1 FROM \`user\` WHERE username = 'e2-smoke-user@example.com'" >/dev/null
   done
   if python3 "$SCRIPT_DIR/panel-launch-smoke.py" "$PORT" "$SEED/pw" "$VIEW_ID" e2-smoke "$CRON" "$PROXY" "$WEB" \
       e6-smoke "$MYSQL"; then

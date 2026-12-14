@@ -187,3 +187,20 @@ describe("the profile page: password", () => {
     expect(await screen.findByText("Obecne hasło jest nieprawidłowe.")).toBeInTheDocument();
   });
 });
+
+describe("the profile page: channel accounts", () => {
+  it("lists the caller's mapped accounts, read only", async () => {
+    await stubApi({ "/api/profile/identities": [{ id: 9, requester_key: "jira:acc-1", source: "jira" }] }, [], english);
+    show();
+    const card = await screen.findByRole("group", { name: "Channel accounts" });
+    expect(within(card).getByText("jira:acc-1")).toBeInTheDocument();
+    expect(within(card).queryByRole("button")).toBeNull();
+  });
+
+  it("shows no card when nothing is mapped", async () => {
+    await stubApi({ "/api/profile/identities": [] }, [], english);
+    show();
+    await screen.findByRole("group", { name: "Password" });
+    expect(screen.queryByRole("group", { name: "Channel accounts" })).toBeNull();
+  });
+});

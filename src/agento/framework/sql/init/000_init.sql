@@ -111,10 +111,11 @@ CREATE TABLE IF NOT EXISTS job (
     context         TEXT NULL,
     attachments     TEXT NULL,
     idempotency_key VARCHAR(512) NOT NULL,
-    requester_key   VARCHAR(255) NULL,
-    requester_email VARCHAR(320) NULL,
+    requester_key   VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,  -- 065: byte-exact
+    requester_email VARCHAR(320) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,  -- 065: byte-exact
     requester_trust VARCHAR(32) NOT NULL DEFAULT 'claimed',
     requester_meta  JSON NULL,
+    requester_user_id INT UNSIGNED NULL,  -- 065, no FK: user ids are never reused
     status          ENUM('TODO', 'RUNNING', 'SUCCESS', 'FAILED', 'DEAD', 'PAUSED') NOT NULL DEFAULT 'TODO',
     attempt         TINYINT UNSIGNED NOT NULL DEFAULT 0,
     max_attempts    TINYINT UNSIGNED NOT NULL DEFAULT 3,
@@ -146,6 +147,7 @@ CREATE TABLE IF NOT EXISTS job (
     KEY idx_job_priority_created (priority DESC, created_at ASC),
     KEY idx_job_requester_key (requester_key),
     KEY idx_job_requester_email (requester_email),
+    KEY idx_job_requester_user (requester_user_id, id),  -- 065
     KEY idx_job_search (type, status, agent_view_id, reference_id, id),  -- 059
 
     CONSTRAINT fk_job_schedule
@@ -364,6 +366,30 @@ CREATE TABLE IF NOT EXISTS account_token (
     KEY idx_account_token_expires (expires_at),
     CONSTRAINT fk_account_token_user FOREIGN KEY (user_id)
         REFERENCES `user` (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 065: an admin maps an external requester key to a user (framework/access/identity.py).
+CREATE TABLE IF NOT EXISTS user_identity (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id INT UNSIGNED NOT NULL,
+    requester_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_user_identity_key (requester_key),
+    KEY idx_user_identity_user (user_id),
+    CONSTRAINT fk_user_identity_user FOREIGN KEY (user_id) REFERENCES `user` (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 065: the relinks an identity writer still owes (cron `identity_relink`).
+CREATE TABLE IF NOT EXISTS identity_relink (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    `keys` JSON NOT NULL,
+    emails JSON NOT NULL,
+    linked_to INT UNSIGNED NULL,
+    value_no INT UNSIGNED NOT NULL DEFAULT 0,
+    last_job_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    next_try_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_identity_relink_due (next_try_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- Panel sessions behind the __Host- cookie (E1.5, PRD E2 §4.2). Hashes only.
@@ -660,4 +686,5 @@ INSERT INTO schema_migration (version) VALUES
     ('061_user_ui_locale'),
     ('062_credential_login_register'),
     ('063_account_management'),
-    ('064_module_tool');
+    ('064_module_tool'),
+    ('065_requester_user');

@@ -130,7 +130,7 @@ describe('POST /api/bitbucket/open-prs', () => {
     const auth = fakeAuth({
       'repositories/acme/api/pullrequests': () => jsonRes({ values: [{ id: 42, title: 'X', updated_on: 'T' }] }),
       'repositories/acme/api/pullrequests/42/comments': () => jsonRes({
-        values: [{ id: 'c1', user: { uuid: '{rev}' }, created_on: 'T3', deleted: false, resolution: null }],
+        values: [{ id: 'c1', user: { uuid: '{rev}', display_name: 'Rev Iewer' }, created_on: 'T3', deleted: false, resolution: null }],
       }),
       'repositories/acme/api/pullrequests/42/commits': () => jsonRes({ values: [{ date: 'T1' }] }),
     });
@@ -143,7 +143,7 @@ describe('POST /api/bitbucket/open-prs', () => {
     expect(listCall[1].query.q).toContain('author.uuid="{me}"'); // scoped, not caller-supplied
     expect(res.body.pull_requests).toHaveLength(1);
     const rec = res.body.pull_requests[0];
-    expect(rec.comments[0]).toEqual({ id: 'c1', author_uuid: '{rev}', created_on: 'T3', deleted: false, resolved: false });
+    expect(rec.comments[0]).toEqual({ id: 'c1', author_uuid: '{rev}', author_display_name: 'Rev Iewer', created_on: 'T3', deleted: false, resolved: false });
     expect(rec.commits).toEqual([{ date: 'T1' }]);
     // a repo outside the allow-list ("secret") is never queried.
     expect(auth.bbFetch.mock.calls.some((c) => c[0].includes('secret'))).toBe(false);
@@ -214,7 +214,7 @@ describe('POST /api/bitbucket/open-prs', () => {
       'repositories/acme/api/pullrequests': () => jsonRes({ values: [{ id: 9, title: 'X' }] }),
       'repositories/acme/api/pullrequests/9/activity': () => jsonRes({
         values: [
-          { changes_requested: { date: 'T2', user: { uuid: '{rev}' } } },
+          { changes_requested: { date: 'T2', user: { uuid: '{rev}', display_name: 'Rev Iewer' } } },
           { changes_requested: { date: 'T3', user: { uuid: '{me}' } } }, // agent's own — dropped
           { approval: { date: 'T1', user: { uuid: '{rev}' } } }, // not a changes_request
         ],
@@ -224,6 +224,6 @@ describe('POST /api/bitbucket/open-prs', () => {
     const res = mockRes();
     await handler({ body: { agent_view_id: 7, lane: 'changes' }, capability: cap() }, res);
     const rec = res.body.pull_requests[0];
-    expect(rec.changes_requests).toEqual([{ user_uuid: '{rev}', date: 'T2' }]);
+    expect(rec.changes_requests).toEqual([{ user_uuid: '{rev}', user_display_name: 'Rev Iewer', date: 'T2' }]);
   });
 });

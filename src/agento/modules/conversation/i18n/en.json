@@ -95,6 +95,7 @@
   "tool.web_searching_alone": "Searching the web",
   "trigger.followup": "Follow-up",
   "trigger.from": "From {from}",
+  "trigger.by": "by {name}",
   "view.actions": "Conversation actions",
   "view.back": "Back to the conversation",
   "view.detail.attempt": "Attempt",

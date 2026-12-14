@@ -8,9 +8,11 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
+from datetime import UTC, datetime, timedelta
 from typing import NoReturn
 
-from ..access import account_flows, accounts, acl
+from .. import mail
+from ..access import account_flows, accounts, acl, identity
 from ..access.accounts import AccessError
 from ..db import get_connection_or_exit
 from .runtime import _load_framework_config
@@ -72,6 +74,9 @@ class UserCreateCommand(_Command):
             args.role = codes[select("Role:", codes)]
         user = accounts.create_user(conn, args.username, args.role, _read_password())
         print(f"Created: {user.username} ({user.role})")
+        if not mail.valid_mailbox(user.username):
+            print(f"warning: '{user.username}' is not an e-mail address; its jobs never link by e-mail (map them with user:map)",
+                  file=sys.stderr)
 
 
 class UserListCommand(_Command):
@@ -84,7 +89,8 @@ class UserListCommand(_Command):
 
     def run(self, conn, args) -> None:
         for u in accounts.list_users(conn):
-            print(f"  {u.username:<32} {u.role:<16} {'active' if u.is_active else 'inactive'}")
+            mark = "" if mail.valid_mailbox(u.username) else "  (not an email)"
+            print(f"  {u.username:<32} {u.role:<16} {'active' if u.is_active else 'inactive'}{mark}")
 
 
 class UserSetRoleCommand(_Command):
@@ -151,6 +157,110 @@ class UserRenameCommand(_Command):
     def run(self, conn, args) -> None:
         account_flows.rename_user(conn, args.old_username, args.new_username)
         print(f"Renamed: {args.old_username} -> {args.new_username}")
+
+
+class UserMapCommand(_Command):
+    name = "user:map"
+    shortcut = "us:ma"
+    help = "Map a channel requester key to a user (the user then reads the conversations it started)"
+
+    def configure(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("username")
+        parser.add_argument("requester_key", help="As stored in job.requester_key: <channel>:<id>")
+
+    def run(self, conn, args) -> None:
+        row, linked, _ = identity.map_identity(conn, _user_or_fail(conn, args.username).id, args.requester_key,
+                                               actor=None)
+        print(f"Mapped {row['requester_key']} to {args.username}: {linked} jobs linked")
+
+
+class UserUnmapCommand(_Command):
+    name = "user:unmap"
+    shortcut = "us:un"
+    help = "Remove a requester key mapping from a user"
+
+    def configure(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("username")
+        parser.add_argument("requester_key")
+
+    def run(self, conn, args) -> None:
+        user = _user_or_fail(conn, args.username)
+        found = [r for r in identity.list_identities(conn, user.id, actor=None)
+                 if r["requester_key"] == args.requester_key.strip()]
+        if not found:
+            _fail(f"'{args.requester_key}' is not mapped to {args.username}")
+        moved = identity.unmap_identity(conn, user.id, found[0]["id"], actor=None)
+        print(f"Unmapped {found[0]['requester_key']} from {args.username}: {moved} jobs moved")
+
+
+_MAX_DAYS = 36_500
+
+
+def _days(value: str) -> int:
+    days = identity.parse_id(value)
+    if days is None or not 1 <= days <= _MAX_DAYS:
+        raise argparse.ArgumentTypeError(f"a whole number of days, 1 to {_MAX_DAYS}")
+    return days
+
+
+class UserLinkRequestersCommand(_Command):
+    name = "user:link-requesters"
+    shortcut = "us:lr"
+    help = "Run the requester -> user rule again over past jobs (a sweep, one user, or the pending repairs)"
+
+    def configure(self, parser: argparse.ArgumentParser) -> None:
+        mode = parser.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--days", type=_days, help="The jobs of the last N days")
+        mode.add_argument("--user", help="All jobs of one user: an id or a username")
+        mode.add_argument("--pending", action="store_true", help="The repairs a failed relink left (cron)")
+        parser.add_argument("--dry-run", action="store_true", help="Count, change nothing")
+
+    def run(self, conn, args) -> None:
+        if args.pending:
+            _print_counts(identity.relink_pending(conn, dry_run=args.dry_run))
+            return
+        if args.days is not None:
+            filters: dict = {"since": datetime.now(UTC).replace(tzinfo=None) - timedelta(days=args.days)}
+            with identity.read_committed(conn):
+                conn.begin()
+                with conn.cursor() as cur:
+                    filters["until"] = identity.sweep_top(cur)
+                conn.commit()
+        else:
+            filters = _user_targets(conn, args.user)
+        total: dict = {}
+        cursor: tuple[int, int] | None = (0, 0)
+        while cursor is not None:
+            with identity.identity_lock(conn), identity.read_committed(conn):
+                conn.begin()
+                try:
+                    with conn.cursor() as cur:
+                        counts, cursor = identity.relink(cur, **filters, dry_run=args.dry_run, start=cursor)
+                    conn.rollback() if args.dry_run else conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+            identity.merge_counts(total, counts)
+        _print_counts(total)
+
+
+def _user_targets(conn, wanted: str) -> dict:
+    """``--user``: the user's mappings, its name and its id; a deleted id: the jobs still linked to it."""
+    user_id = identity.parse_id(wanted)
+    user = accounts.get_user(conn, user_id) if user_id is not None else accounts.get_user_by_username(conn, wanted)
+    if user is None:
+        if user_id is not None:
+            return {"linked_to": user_id}
+        _fail(f"user '{wanted}' not found")
+    keys = tuple(r["requester_key"] for r in identity.list_identities(conn, user.id, actor=None))
+    return {"keys": keys, "emails": (user.username,), "linked_to": user.id}
+
+
+def _print_counts(counts: dict) -> None:
+    if not counts:
+        print("No jobs matched.")
+    for source, row in sorted(counts.items()):
+        print(f"{source}: linked {row['linked']}, unlinked {row['unlinked']}, unchanged {row['unchanged']}")
 
 
 def _scope_ids(conn, args) -> tuple[int | None, int | None]:
@@ -272,6 +382,7 @@ class RoleDeleteCommand(_Command):
 
 ACCESS_COMMANDS = [
     UserCreateCommand, UserListCommand, UserSetRoleCommand, UserActivateCommand, UserDeactivateCommand,
-    UserPasswordCommand, UserRenameCommand, RoleListCommand, RoleCreateCommand, RoleDeleteCommand,
+    UserPasswordCommand, UserRenameCommand, UserMapCommand, UserUnmapCommand, UserLinkRequestersCommand,
+    RoleListCommand, RoleCreateCommand, RoleDeleteCommand,
     GrantAddCommand, GrantRemoveCommand, GrantListCommand,
 ]

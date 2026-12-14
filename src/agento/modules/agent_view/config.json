@@ -1,5 +1,6 @@
 {
   "harness": "claude",
   "provider": "anthropic",
-  "scheduling/priority": 50
+  "scheduling/priority": 50,
+  "identity/link_requesters": false
 }

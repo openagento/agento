@@ -64,12 +64,12 @@ tool's input or output) before the per-run byte cap counts it.
 | Method | Path | Answers |
 | --- | --- | --- |
 | POST | `/api/conversation/threads` | `201 {id}` |
-| GET | `/api/conversation/threads` | the caller's active threads; `?scope=channels[&channel=<source>][&before=<cursor>]` lists the channel threads instead (admins only, a non-admin gets `[]`), newest activity first, each row with a `cursor` for the next page; `?scope=shared[&before=<thread id>]` lists the threads a channel shares with the caller, `{conversations, next}` ([conversation-access.md](../architecture/conversation-access.md#the-shared-list)) |
-| GET | `/api/conversation/threads/{id}` | one thread, with `live`, `run_details` and its newest 50 `runs` (harness, provider, credential label, model, tokens, job id, and a sub-agent's `parent_job_id`, `depth`, `resume_job_id` and `agent_view` only with `run_details`; the `run.started` event carries `parent_job_id` and `depth` for every reader, and `resume_job_id` and `agent_view` only with `run_details`), each run's `tool_risk` for an **admin** only (never for a `run_details` grant, never in a message or an event; `null` for a run from before it; the panel shows a top-level run whose risk equals the previous assessed run's as a compact red alert, "Same risk as the last assessment.", with the tools behind **Show tools**), and its newest 50 sub-agent `jobs` (`id`, `parent_job_id`, `depth`, `status`, for every reader: the rail's tree) |
+| GET | `/api/conversation/threads` | the caller's active threads and the channel threads linked to the caller, each with `owned`; `?scope=channels[&channel=<source>][&before=<cursor>]` lists the channel threads instead (admins only, a non-admin gets `[]`), newest activity first, each row with a `cursor` for the next page; `?scope=shared[&before=<thread id>]` lists the threads a channel shares with the caller, `{conversations, next}` ([conversation-access.md](../architecture/conversation-access.md#the-shared-list)) |
+| GET | `/api/conversation/threads/{id}` | one thread, with `live`, `run_details` and its newest 50 `runs` (harness, provider, credential label, model, tokens, job id, and a sub-agent's `parent_job_id`, `depth`, `resume_job_id` and `agent_view` only with `run_details`; the `run.started` event carries `parent_job_id` and `depth` for every reader, and `resume_job_id` and `agent_view` only with `run_details`), each run's `tool_risk` for an **admin** only (never for a `run_details` grant, never in a message or an event; `null` for a run from before it; the panel shows a top-level run whose risk equals the previous assessed run's as a compact red alert, "Same risk as the last assessment.", with the tools behind **Show tools**), each run's `requester` for every reader (the linked user's username for a job of the conversation's own view; else, and for a sub-agent run of another view, the channel's display name; else null), and its newest 50 sub-agent `jobs` (`id`, `parent_job_id`, `depth`, `status`, for every reader: the rail's tree) |
 | GET | `/api/conversation/threads/{id}/timeline` | `?before=<event id>&before_at=<its created_at>&limit=<n>`: one page of events in time order `(created_at, id)`, oldest first, `{events, has_older, newest_id}`. On the newest page `newest_id` is the conversation's highest event id, the stream's cursor. A cursor at or below the prune watermark is `409 cursor_expired`; a bad `before_at` is `400`. A bare `before` (no `before_at`, deprecated, see ROADMAP.md) reads its event's time, and is `409 cursor_expired` when that event is gone |
 | PATCH | `/api/conversation/threads/{id}` | `{title?, pinned?}`: renames the thread, pins or unpins it — the refreshed thread; `400` on an empty body, a title past 255 characters or a non-boolean `pinned`, `404` on a thread this caller cannot see, `403` on a channel thread the caller does not own, `409` past `MAX_PINNED` (50) pinned threads |
 | DELETE | `/api/conversation/threads/{id}` | archives it (§10.1's deletion is an operator path); `403` on a channel thread for a caller who is neither its owner nor an admin |
-| GET | `/api/conversation/threads/{id}/messages` | its messages |
+| GET | `/api/conversation/threads/{id}/messages` | its messages; each has `author`, the username of who posted it (null for an assistant row or a gone user) |
 | GET | `/api/conversation/jobs/{id}` | `{id}`, the conversation of that job's thread, when the caller may read it; otherwise 404 (the job Details drawer's **Open conversation**, [panel.md](../architecture/panel.md#module-screens)) |
 | POST | `/api/conversation/threads/{id}/messages` | `201` on the first submission, `200` on a repeat; in a **channel** thread it posts an operator reply — `403` without `conversation.channel_write`, `409 read_only` when the thread has no `external_ref` |
 | POST | `/api/conversation/threads/{id}/regenerate` | `{message_id, client_message_id}`: asks that user message again as a new turn — `201`, `200` on a repeat of the same `client_message_id`, `404` when the id is not a user message of this thread |
@@ -77,7 +77,9 @@ tool's input or output) before the per-run byte cap counts it.
 ### The owner list, pins and search
 
 The owner list is one page (`history/page_size`) with no pagination, ordered pinned-first
-(`pinned_at IS NULL`, then `pinned_at DESC`, then activity). Pinned-first over one LIMIT could
+(`pinned_at IS NULL`, then `pinned_at DESC`, then activity). It also holds the channel threads
+whose jobs are linked to the caller ([a linked requester](../architecture/conversation-access.md#a-linked-requester)),
+with `owned: false` and sorted by activity only (never pinned). Pinned-first over one LIMIT could
 hide every new thread, so two bounds hold it open: a user may pin at most `MAX_PINNED` (50)
 threads, and the query asks for `page_size + MAX_PINNED` rows — a full set of pins still leaves a
 whole page of unpinned ones. The cap is an aggregate, so `set_pinned` counts and writes under one
@@ -101,7 +103,8 @@ path — a manifest cannot opt out of any of them.
 
 `service.load_visible()` is the single place a read resolves a thread. It returns the row
 only when the caller owns it (or is `admin`, or the thread's channel grants the read through the
-[access seam](../architecture/conversation-access.md)), **and** `can_reach()` covers its
+[access seam](../architecture/conversation-access.md), or a job of the thread is
+[linked to the caller](../architecture/conversation-access.md#a-linked-requester)), **and** `can_reach()` covers its
 `agent_view_id`, **and** `scope_is_active()` says that scope is still live. Otherwise it
 returns `None`, which every route renders as **404, never 403** — a 403 would confirm the
 thread exists. Reach is therefore re-evaluated on every request: deactivating the view, or

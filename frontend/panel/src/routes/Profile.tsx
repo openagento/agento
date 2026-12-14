@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Alert } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { apiFetch, errorCode, useErrorText, useMutation, useSession, useSessionLocale } from "@agento/api";
+import { apiFetch, errorCode, useErrorText, useMutation, useQuery, useSession, useSessionLocale } from "@agento/api";
 import { Button, Card, FormSection, PageHeader, SelectField, TextField, translate, useLocale, useT } from "@agento/ui";
 import { forgetFailedSwitch, getCatalog, getLanguageSwitch, subscribeCatalog, switchLanguage } from "../catalogStore";
 
@@ -122,6 +122,29 @@ function PasswordCard() {
   );
 }
 
+/** The caller's channel mappings, read only: an admin sets them on the Edit user page. Key and source
+ * only; a label would come from a job the caller may not reach. */
+function ChannelsCard() {
+  const t = useT("panel");
+  const list = useQuery({
+    queryKey: ["profile", "identities"], refetchInterval: 60_000,
+    queryFn: () => apiFetch<{ id: number; requester_key: string; source: string }[]>("/api/profile/identities"),
+  });
+  if (!list.data?.length) return null;
+  return (
+    <Card>
+      {/* The same header as the form cards above, with no form: there is nothing to save here. */}
+      <fieldset className="ag-stack">
+        <legend className="ag-section-header">{t("profile.channels.section")}</legend>
+        <p className="ag-muted" style={{ margin: 0 }}>{t("profile.channels.hint")}</p>
+        <ul style={{ margin: 0, paddingLeft: "1.2em" }}>
+          {list.data.map((i) => <li key={i.id}><code>{i.requester_key}</code> <span className="ag-muted">({i.source})</span></li>)}
+        </ul>
+      </fieldset>
+    </Card>
+  );
+}
+
 export function Profile() {
   const t = useT("panel");
   return (
@@ -129,6 +152,7 @@ export function Profile() {
       <PageHeader title={t("profile.title")} description={t("profile.description")} />
       <LanguageCard />
       <PasswordCard />
+      <ChannelsCard />
     </div>
   );
 }

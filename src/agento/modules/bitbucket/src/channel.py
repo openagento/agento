@@ -137,6 +137,7 @@ class BitbucketPublisher:
                 return False
             newest = unanswered[-1]  # flag_unanswered returns chronological order; last = newest
             reviewer_uuid = newest.get("author_uuid")
+            display_name = newest.get("author_display_name")
             idempotency_key = build_comments_key(ref, newest.get("created_on"))
             source = SOURCE_COMMENTS
             pub_priority = priority
@@ -146,6 +147,7 @@ class BitbucketPublisher:
             if event is None:
                 return False
             reviewer_uuid = event.get("user_uuid")
+            display_name = event.get("user_display_name")
             idempotency_key = build_changes_key(ref, event.get("date"))
             source = SOURCE_CHANGES
             pub_priority = min(100, priority + CHANGES_PRIORITY_BUMP)
@@ -154,12 +156,20 @@ class BitbucketPublisher:
             raise ValueError(f"Unknown bitbucket lane: {lane!r}")
 
         # ACCOUNT trust: the reviewer identity comes from the authenticated Bitbucket API, not a self-claim.
-        requester = JobRequester(
-            key=f"bitbucket:account:{reviewer_uuid}",
-            email=None,
-            trust=RequesterTrust.ACCOUNT,
-            meta={"basis": basis, "pr": ref, "reviewer_uuid": reviewer_uuid},
-        )
+        # No uuid (a deleted account) is no requester: the job still runs, but with no key that a
+        # mapping could give to one person (`bitbucket:account:None` would be shared by every such job).
+        requester = None
+        if isinstance(reviewer_uuid, str) and reviewer_uuid.strip():
+            requester = JobRequester(
+                key=f"bitbucket:account:{reviewer_uuid}",
+                email=None,
+                trust=RequesterTrust.ACCOUNT,
+                meta={
+                    "basis": basis, "pr": ref, "reviewer_uuid": reviewer_uuid,
+                    # A label for the panel (the run's requester); it grants nothing.
+                    **({"display_name": display_name} if isinstance(display_name, str) and display_name else {}),
+                },
+            )
         return publish(
             db_config,
             AgentType.TODO,

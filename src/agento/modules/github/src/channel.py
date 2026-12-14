@@ -174,7 +174,8 @@ class GitHubPublisher:
             key=f"github:login:{reviewer_login}",
             email=None,
             trust=RequesterTrust.ACCOUNT,
-            meta={"basis": basis, "pr": ref, "reviewer_login": reviewer_login},
+            # `display_name`: the label the panel shows for the run's requester; it grants nothing.
+            meta={"basis": basis, "pr": ref, "reviewer_login": reviewer_login, "display_name": reviewer_login},
         )
         return publish(
             db_config,

@@ -124,10 +124,9 @@ export function Rail({ current, job = null, close }: { current: number | null; j
     onSelect: row.id === current && job === null && tree.length ? () => fold(`c${row.id}`)
       : () => { close(); navigate(`/conversations/${row.id}`); },
     ...(row.id === current && tree.length ? { children: tree.map(jobLink), collapsed: folded.has(`c${row.id}`) } : {}),
-    // A channel thread: only its owner may pin, rename or archive it (the route checks). The list
-    // carries no owner, but "Mine" lists only the caller's own (`c.user_id = me`); a reader by share
-    // and an admin in "All channels" get no actions.
-    ...(row.channel === "panel" || scope === "mine" ? {
+    // Only the owner may pin, rename or archive (the route checks). `owned` is false for a channel
+    // thread the caller reads as a linked requester (in "Mine") or by share; "All channels" has no owner flag.
+    ...(row.owned ?? row.channel === "panel" ? {
       onPin: (pinned: boolean) => patch.mutate({ id: row.id, pinned }),
       onRename: (title: string) => patch.mutate({ id: row.id, title: title || null as unknown as string }),
       actions: row.status === "archived" ? [] : [{ id: "archive", label: t("action.archive"), icon: "archive" as const, onClick: () => archive.mutate(row.id) }],
@@ -294,6 +293,8 @@ function toolView(tool: Tool, ctx: Ctx) {
 interface Ctx {
   detail: ThreadDetail | undefined; details: boolean; t: Translate; summary: Summarize; locale: string;
   risk: (executionId: string) => ToolRisk | null | undefined;
+  /** Who posted a message, when it was not the reader (a linked reader sees the owner's asks). */
+  authorOf: (messageId: number | null) => string | undefined;
 }
 
 /** Why an assessment is incomplete, in words; "" when it does not say. */
@@ -358,7 +359,7 @@ function shownView(item: Shown, ctx: Ctx, actions?: ReactNode) {
       return (
         <li key={item.key}>
           <ChatTime value={item.createdAt} />
-          <ChatMessage author="user" text={item.content}
+          <ChatMessage author="user" text={item.content} label={ctx.authorOf(item.messageId)}
             attachments={item.attachments} time={item.createdAt} />
         </li>
       );
@@ -455,8 +456,11 @@ function triggerView(turn: Turn, detail: ThreadDetail, ctx: Ctx, clock: boolean)
   const { t } = ctx;
   const p = turn.first ?? {};
   const from = [String(p.source ?? detail.channel), p.reference_id ?? detail.external_ref].filter(Boolean).join(" · ");
+  // Who asked: the linked user's name, else the channel's display name (every reader sees it).
+  const requester = detail.runs.find((r) => r.execution_id === turn.executionId)?.requester;
   // A follow-up (`schedule_followup` or a sub-agent's wake) says what it is; its prompt says why.
   const label = [p.type === "followup" ? t("trigger.followup") : t("trigger.from", { from }),
+    requester ? t("trigger.by", { name: requester }) : null,
     p.resume_job_id != null ? t("subagent.resumes", { id: String(p.resume_job_id) }) : null].filter(Boolean).join(" · ");
   return (
     <li key={`${turn.key}-trigger`}>
@@ -524,7 +528,9 @@ export function View({ threadId, job = null }: { threadId: number; job?: number 
   const summary = useToolSummary();
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const admin = useSession()?.role === "admin";
+  const session = useSession();
+  const admin = session?.role === "admin";
+  const me = session?.username;
   const { messages, thread, store, version, stream, loaded, loadError, retry, reconnect, resume } = useConversation(threadId);
   const box = useRef<HTMLDivElement>(null);
   // One staging per pane: the composer and the pane's drop target fill the same list.
@@ -644,7 +650,12 @@ export function View({ threadId, job = null }: { threadId: number; job?: number 
   const details = detail?.run_details ?? admin;
   const busy = inFlight(rows);
   const risk = (executionId: string) => (admin ? detail?.runs.find((r) => r.execution_id === executionId)?.tool_risk : null);
-  const ctx: Ctx = { detail, details, t, summary, locale, risk };
+  const authors = new Map(rows.map((m) => [m.id, m.author]));
+  const authorOf = (id: number | null) => {
+    const name = id === null ? null : authors.get(id);
+    return name && name !== me ? name : undefined;
+  };
+  const ctx: Ctx = { detail, details, t, summary, locale, risk, authorOf };
   // A sub-agent whose parent run is not loaded is top-level, but it is not the thread's turn.
   const newest = top.findLast((i): i is Turn => i.type === "turn" && !isSubagent(i)) ?? null;
   const status = statusText(rows, newest, ctx);

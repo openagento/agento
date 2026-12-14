@@ -163,6 +163,8 @@ async function buildCommentsRecord(auth, workspace, repo, prId) {
   const comments = rawComments.map((c) => ({
     id: c.id,
     author_uuid: c.user && c.user.uuid,
+    // A label for the panel only; the uuid stays the identity.
+    author_display_name: c.user ? c.user.display_name : undefined,
     created_on: c.created_on,
     deleted: !!c.deleted,
     resolved: !!c.resolution,
@@ -198,7 +200,7 @@ async function buildChangesRecord(auth, workspace, repo, pr, accountUuid) {
     if (!cr) continue;
     const userUuid = cr.user && cr.user.uuid;
     if (userUuid === accountUuid) continue; // agent's own ignored
-    changesRequests.push({ user_uuid: userUuid, date: cr.date });
+    changesRequests.push({ user_uuid: userUuid, user_display_name: cr.user ? cr.user.display_name : undefined, date: cr.date });
   }
   return { changes_requests: changesRequests };
 }

@@ -1,4 +1,4 @@
-import { Select, Textarea, TextInput } from "@mantine/core";
+import { Box, Group, Select, Textarea, TextInput } from "@mantine/core";
 import type { InputHTMLAttributes, ReactNode, TextareaHTMLAttributes } from "react";
 import contained from "./Contained.module.css";
 import { useT } from "../i18n";
@@ -42,14 +42,24 @@ export function TextAreaField({ label, hint, error, minRows = 4, maxRows = 16, .
 // A Mantine combobox, so the open list has the theme's look (a native list is drawn by the OS).
 // `searchable` filters the list as the user types; `options` may be grouped.
 type Option = { value: string; label: string };
-export function SelectField({ label, hint, error, contained: inside, hideLabel, options, value, onChange, name, disabled, searchable, placeholder }: FieldProps & {
+export function SelectField({ label, hint, error, contained: inside, hideLabel, options, value, onChange, name, disabled, searchable, placeholder,
+  onSearchChange, onDropdownOpen, onDropdownClose, remote, action }: FieldProps & {
   options: (Option | { group: string; items: Option[] })[]; value?: string; onChange?: (value: string) => void;
   name?: string; disabled?: boolean; searchable?: boolean; placeholder?: string;
+  /** Server-side options: the typed search, and when the list opens and closes. */
+  onSearchChange?: (search: string) => void; onDropdownOpen?: () => void; onDropdownClose?: () => void;
+  /** The server already searched: show every option it sent, with no second filter on the label. */
+  remote?: boolean;
+  /** A button beside the input, level with it; the label stays above and the hint and error below. */
+  action?: ReactNode;
 }) {
   const t = useT("ui");
   return (
     <Select label={hideLabel ? undefined : label} aria-label={hideLabel ? label : undefined} description={hint} error={error} data={options} inputWrapperOrder={ORDER} name={name} classNames={inside ? contained : undefined}
       disabled={disabled} value={value || null} onChange={(v) => v !== null && onChange?.(v)} allowDeselect={false}
-      searchable={searchable} placeholder={placeholder} nothingFoundMessage={searchable ? t("select.nothing_found") : undefined} />
+      searchable={searchable} placeholder={placeholder} nothingFoundMessage={searchable ? t("select.nothing_found") : undefined}
+      onSearchChange={onSearchChange} onDropdownOpen={onDropdownOpen} onDropdownClose={onDropdownClose}
+      filter={remote ? ({ options }) => options : undefined}
+      inputContainer={action ? (input) => <Group gap="sm" wrap="nowrap" align="flex-start"><Box flex={1} miw={0}>{input}</Box>{action}</Group> : undefined} />
   );
 }
