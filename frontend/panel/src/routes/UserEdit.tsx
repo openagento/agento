@@ -3,11 +3,13 @@
 // server decides what is valid and checks the admin's password under the row lock.
 import { useEffect, useRef, useState } from "react";
 import { Navigate, useNavigate, useParams } from "react-router";
-import { Breadcrumbs, Text } from "@mantine/core";
+import { Breadcrumbs, Group, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { apiFetch, errorCode, useCan, useErrorText, useMutation, useQueryClient, useSession } from "@agento/api";
+import { Trash2 } from "lucide-react";
+import { apiFetch, errorCode, useCan, useErrorText, useMutation, useQuery, useQueryClient, useSession } from "@agento/api";
 import {
-  AppLink, Button, EmptyState, ErrorState, LoadingState, PageColumn, PageHeader, Section, Sections, SelectField, TextField, useDocumentTitle, useT,
+  AppLink, Button, EmptyState, ErrorState, IconAction, LoadingState, PageColumn, PageHeader, Section, Sections, SelectField, TextField,
+  useDocumentTitle, useT,
 } from "@agento/ui";
 import { useRoles } from "./Roles";
 import { MAILBOX, useUsers, type UserRow } from "./Users";
@@ -140,6 +142,84 @@ function EditForm({ row }: { row: UserRow }) {
   );
 }
 
+type Identity = { id: number; requester_key: string; label: string | null; source: string; created_at: string };
+type Requester = { requester_key: string; label: string | null; source: string };
+
+const shown = (r: { requester_key: string; label: string | null }) => (r.label ? `${r.label} · ${r.requester_key}` : r.requester_key);
+
+/** Channel mappings (admin only): a requester key from job history links that person's jobs to this user.
+ * Each add or remove saves at once, like the Users row actions; it is not part of the form's Save. */
+function Channels({ userId }: { userId: number }) {
+  const t = useT("panel");
+  const errorText = useErrorText();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [q, setQ] = useState("");
+  const [picked, setPicked] = useState("");
+  const [expanded, setExpanded] = useState(["channels"]);
+  useEffect(() => { const timer = setTimeout(() => setQ(search.trim()), 250); return () => clearTimeout(timer); }, [search]);
+  // A label comes from the newest job of the key, so the list reads again while shown (UI-8).
+  const list = useQuery({
+    queryKey: ["identities", userId], refetchInterval: 60_000,
+    queryFn: () => apiFetch<Identity[]>(`/api/admin/users/${userId}/identities`),
+  });
+  // New requesters come with the publishers' polls (about a minute): read again while the list is open.
+  const options = useQuery({
+    queryKey: ["requesters", q], enabled: open, refetchInterval: open ? 30_000 : false,
+    queryFn: () => apiFetch<Requester[]>(`/api/admin/requesters?q=${encodeURIComponent(q)}`),
+  });
+  const fresh = () => {
+    void qc.invalidateQueries({ queryKey: ["identities", userId] });
+    void qc.invalidateQueries({ queryKey: ["requesters"] });
+  };
+  const add = useMutation({
+    mutationFn: (key: string) => apiFetch<{ identity: Identity; linked: number }>(`/api/admin/users/${userId}/identities`,
+      { method: "POST", json: { requester_key: key } }),
+    onSuccess: (r) => { setPicked(""); notifications.show({ message: t("users.edit.channels.added", { count: r.linked }) }); },
+    onSettled: fresh,
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => apiFetch<{ moved: number }>(`/api/admin/users/${userId}/identities/${id}`, { method: "DELETE" }),
+    onSuccess: (r) => notifications.show({ message: t("users.edit.channels.removed", { count: r.moved }) }),
+    onSettled: fresh,
+  });
+  const groups = new Map<string, { value: string; label: string }[]>();
+  for (const r of options.data ?? []) groups.set(r.source, [...(groups.get(r.source) ?? []), { value: r.requester_key, label: shown(r) }]);
+  const busy = add.isPending || remove.isPending;
+
+  return (
+    <Sections value={expanded} onChange={setExpanded}>
+      <Section value="channels" title={t("users.edit.channels.title")} description={t("users.edit.channels.description")}
+        summary={list.data ? t("users.edit.channels.summary", { count: list.data.length }) : undefined}>
+        {list.isPending ? <LoadingState />
+          : !list.data ? <ErrorState message={errorText(list.error, "users.edit.channels.load_failed")} onRetry={() => void list.refetch()} />
+            : list.data.length === 0 ? <p className="ag-muted">{t("users.edit.channels.empty")}</p>
+              : (
+                <ul className="ag-stack" style={{ listStyle: "none", margin: 0, padding: 0 }} aria-label={t("users.edit.channels.title")}>
+                  {list.data.map((i) => (
+                    <li key={i.id}>
+                      <Group justify="space-between" wrap="nowrap" gap="sm">
+                        <Text fz="sm" style={{ overflowWrap: "anywhere" }}>{shown(i)} <Text span fz="xs" c="dimmed">({i.source})</Text></Text>
+                        <IconAction danger label={t("users.edit.channels.remove", { key: i.requester_key })} icon={<Trash2 size={16} />}
+                          disabled={busy} onClick={() => remove.mutate(i.id)} />
+                      </Group>
+                    </li>
+                  ))}
+                </ul>
+              )}
+        {remove.error && <p className="ag-field__error" role="alert">{errorText(remove.error, "users.edit.channels.remove_failed")}</p>}
+        <SelectField searchable remote label={t("users.edit.channels.add_label")} name="requester_key" placeholder={t("users.edit.channels.placeholder")}
+          hint={t("users.edit.channels.hint")} value={picked} onChange={setPicked}
+          options={[...groups].map(([group, items]) => ({ group, items }))}
+          error={add.error ? errorText(add.error, "users.edit.channels.add_failed") : null}
+          onSearchChange={(v) => { if (open) setSearch(v); }} onDropdownOpen={() => setOpen(true)} onDropdownClose={() => setOpen(false)}
+          action={<Button disabled={!picked || busy} onClick={() => add.mutate(picked)}>{t("users.edit.channels.add")}</Button>} />
+      </Section>
+    </Sections>
+  );
+}
+
 export function UserEdit() {
   const id = Number(useParams().id);
   const me = useSession();
@@ -174,6 +254,7 @@ export function UserEdit() {
                       <Button variant="subtle" onClick={() => void users.refetch()}>{ui("state.retry")}</Button></p>
                   )}
                   <EditForm key={row.id} row={row} />
+                  {(row.invite_status ?? "none") === "none" && <Channels key={`channels-${row.id}`} userId={row.id} />}
                 </>
               )}
     </PageColumn>

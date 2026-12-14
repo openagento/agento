@@ -21,7 +21,7 @@ def _run_row(tool_risk) -> dict:
             "started_at": t, "finished_at": t, "type": "conversation", "harness": "h",
             "provider": "p", "credential": None, "model": None, "input_tokens": None,
             "output_tokens": None, "parent_job_id": None, "depth": 0, "resume_job_id": None,
-            "agent_view": "av", "tool_risk": tool_risk}
+            "agent_view": "av", "tool_risk": tool_risk, "requester": None}
 
 
 class _Req:
@@ -36,7 +36,7 @@ def _show(role: str, *, details: bool, stored) -> list[dict]:
     t = datetime(2026, 11, 24, 8, 0)
     conversation = {"id": 5, "agent_view_id": 3, "title": "t", "status": "active", "created_at": t,
                     "updated_at": t, "channel": "panel", "external_ref": None,
-                    "last_activity_at": t, "pinned_at": None, "thread_id": None}
+                    "last_activity_at": t, "pinned_at": None, "thread_id": None, "user_id": 1}
     with patch(f"{S}.load_visible", return_value=conversation), \
             patch(f"{S}.is_live", return_value=False), \
             patch(f"{S}.can_see_run_details", return_value=details), \
@@ -66,7 +66,8 @@ def test_tool_risk_not_in_messages_or_events():
 
     message = routes._message_json({
         "id": 1, "role": "user", "content": "x", "uploads": None, "client_message_id": None,
-        "job_id": 1, "job_state": None, "created_at": datetime(2026, 11, 24), "tool_risk": RISK})
+        "job_id": 1, "job_state": None, "created_at": datetime(2026, 11, 24), "tool_risk": RISK,
+        "author": None})
     assert "tool_risk" not in message
     assert "tool_risk" not in inspect.getsource(service.link_execution)
     for handler in (routes.messages, routes.events, routes.timeline):

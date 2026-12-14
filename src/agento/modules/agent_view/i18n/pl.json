@@ -16,5 +16,7 @@
   "config.identity/ssh_config.label": "Opcjonalna treść ~/.ssh/config (dyrektywy Host/IdentityFile)",
   "config.identity/ssh_known_hosts.label": "Opcjonalna treść ~/.ssh/known_hosts (zaufane hosty podane z góry)",
   "config.identity/git_author_name.label": "Nazwa autora commitów Git (user.name)",
-  "config.identity/git_author_email.label": "E-mail autora commitów Git (user.email) — MUSI być zweryfikowanym adresem e-mail na docelowym koncie Bitbucket, inaczej commity nie zostaną z nim powiązane"
+  "config.identity/git_author_email.label": "E-mail autora commitów Git (user.email) — MUSI być zweryfikowanym adresem e-mail na docelowym koncie Bitbucket, inaczej commity nie zostaną z nim powiązane",
+  "config.identity/link_requesters.label": "Łącz zgłaszających z użytkownikami panelu",
+  "config.identity/link_requesters.description": "Powiązany użytkownik czyta każdą rozmowę kanału w tym widoku, w której zlecił zadanie, oprócz kanałów z własną regułą dostępu."
 }

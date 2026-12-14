@@ -569,9 +569,10 @@ def test_show_says_whether_the_caller_sees_run_details(conn, world):
            "finished_at": None, "type": "conversation", "harness": "claude",
            "provider": "anthropic", "credential": "team-1", "model": "m",
            "input_tokens": 1, "output_tokens": 2, "parent_job_id": 5, "depth": 1,
-           "resume_job_id": 4, "agent_view": "b"}
+           "resume_job_id": 4, "agent_view": "b", "requester": "ann@example.com"}
+    # Who asked is shown to every reader of the thread; the run details are not.
     assert set(routes._run_json(run, False, admin=False)) == {"execution_id", "attempt", "status",
-                                                 "started_at", "finished_at"}
+                                                 "started_at", "finished_at", "requester"}
     shown = routes._run_json(run, True, admin=False)
     assert (shown["harness"], shown["provider"], shown["credential"], shown["model"]) == (
         "claude", "anthropic", "team-1", "m")

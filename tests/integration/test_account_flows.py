@@ -1171,7 +1171,7 @@ LEAF_WRITES = {
         c, [t["other"]], "helper", actor=a)),
     "update_user": ("admin.users.edit", lambda c, a, t: accounts.update_user(c, t["other"], role="helper", actor=a)),
     "create_user": ("admin.users.create", lambda c, a, t: accounts.create_user(
-        c, "made@example.com", "user", PASSWORD, actor=a)),
+        c, "made@example.com", "user", None, actor=a)),
     "create_role": ("admin.roles.create", lambda c, a, t: accounts.create_role(c, "newrole", "New", actor=a)),
     "rename_role": ("admin.roles.edit", lambda c, a, t: accounts.rename_role(c, "helper", "Renamed", actor=a)),
     "delete_role": ("admin.roles.delete", lambda c, a, t: accounts.delete_role(c, "helper", actor=a)),
@@ -1235,7 +1235,7 @@ def test_a_delegated_actor_gives_no_role_that_holds_more_than_it_holds(conn):
     me = actor(delegate)
     paths = {
         "invite": lambda r: account_flows.invite(conn, "n@example.com", r, None, actor=me, panel_origin=ORIGIN),
-        "create": lambda r: accounts.create_user(conn, "c@example.com", r, PASSWORD, actor=me),
+        "create": lambda r: accounts.create_user(conn, "c@example.com", r, None, actor=me),
         "update": lambda r: accounts.update_user(conn, victim.id, role=r, actor=me),
         "bulk": lambda r: account_flows.bulk_set_role(conn, [victim.id], r, actor=me)[0],
     }
@@ -1253,7 +1253,7 @@ def test_a_delegated_actor_gives_no_role_that_holds_more_than_it_holds(conn):
     assert accounts.get_user_by_username(conn, "c@example.com") is None
     # equal or fewer leaves, and the admin, are fine
     account_flows.invite(conn, "n@example.com", "equal", None, actor=me, panel_origin=ORIGIN)
-    accounts.create_user(conn, "c@example.com", "poor", PASSWORD, actor=me)
+    accounts.create_user(conn, "c@example.com", "poor", None, actor=me)
     accounts.update_user(conn, victim.id, role="equal", actor=me)
     assert account_flows.bulk_set_role(conn, [victim.id], "poor", actor=me)[0]["status"] == "changed"
     accounts.update_user(conn, victim.id, role="rich", actor=actor(boss))
@@ -1399,7 +1399,7 @@ def test_a_delegated_actor_gives_no_role_that_conveys_a_scoped_grant_or_a_miniap
     me = actor(delegate)
     for call in (
         lambda: account_flows.invite(conn, "n@example.com", role, None, actor=me, panel_origin=ORIGIN),
-        lambda: accounts.create_user(conn, "c@example.com", role, PASSWORD, actor=me),
+        lambda: accounts.create_user(conn, "c@example.com", role, None, actor=me),
         lambda: accounts.update_user(conn, victim.id, role=role, actor=me),
     ):
         with pytest.raises(AccessError) as caught:

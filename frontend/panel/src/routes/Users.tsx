@@ -240,6 +240,7 @@ function UserTable() {
             ? <AppLink to={`/users/${u.id}`} fz="sm" fw={500} c="inherit" style={{ overflowWrap: "anywhere" }}>{u.username}</AppLink>
             : <Text fz="sm" fw={500} style={{ overflowWrap: "anywhere" }}>{u.username}</Text>}
           {u.id === me?.id && <Text fz="xs" c="dimmed">{t("users.you")}</Text>}
+          {!MAILBOX.test(u.username) && <Text fz="xs" c="dimmed">{t("users.not_email")}</Text>}
         </div>
       </Group>
     ),

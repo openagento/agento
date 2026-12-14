@@ -114,9 +114,10 @@ def test_admin_user_management(web, monkeypatch):
     assert answer.status_code == 200 and answer.json()["signed_out"] is True  # the panel says so only then
     assert answer.json()["username"] == USER.username  # the row the write returned
     assert update.call_count == 1  # every field in one service call: one transaction
-    assert update.call_args.kwargs == {"role": "admin", "active": None, "password": "x" * 12,
-                                       "username": "bob@example.com", "current_password": "mine",
-                                       "actor": ADMIN_ACTOR}
+    called = dict(update.call_args.kwargs)
+    assert callable(called.pop("after_commit"))  # the audit lines, written right after the commit
+    assert called == {"role": "admin", "active": None, "password": "x" * 12,
+                      "username": "bob@example.com", "current_password": "mine", "actor": ADMIN_ACTOR}
     from agento.framework.access import account_flows
 
     monkeypatch.setattr(account_flows, "reset_flags", lambda conn, users: {ADMIN.id: True})

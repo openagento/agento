@@ -215,6 +215,7 @@ the open tokens, so a deactivated pending account shows `expired`. The screen re
 
 | Method | Path | Leaf | Answer |
 |---|---|---|---|
+| POST | `/api/admin/users` | `admin.users.create` | `{username, role, password?}` → 201 the user. A `password` needs an admin session (`FORBIDDEN`). A delegated creator onboards a person with `users:invite`, so only the mailbox owner signs in to the address's linked reads (D-IDENTITY-3); an account it creates has no password until an admin sets one |
 | POST | `/api/admin/users:invite` | `admin.users.invite` | `{username, role, locale?}` → 201 the user (pending, no password); mails a link valid 7 days |
 | POST | `/api/admin/users/<id>/invite` | `admin.users.invite` | resend: a new token; the old one ends |
 | DELETE | `/api/admin/users/<id>` | `admin.users.invite` | revoke: deletes a pending invited user with its tokens, sessions and launches. Any other user is refused (`NOT_INVITED`). An account that any other row refers to (found from the schema: a schedule owner or share, a miniapp membership, a conversation, …) is refused with 409 `ACCOUNT_IN_USE`, because the cascade would delete that row without its owner's authorization or audit |
@@ -222,6 +223,11 @@ the open tokens, so a deactivated pending account shows `expired`. The screen re
 | POST | `/api/admin/users:set-role` | `admin.users.edit` | `{ids: [1..200], role}` → `{results}`: one entry per id, changed or skipped with a code. A skipped id has a `code`: `SELF_CHANGE` (the own account), `ROLE_UNCHANGED` (the user already has the role: skipped, not reported as changed, not audited, sessions kept), `LAST_ADMIN`, `USER_NOT_FOUND`, `ROLE_UNKNOWN` or `FORBIDDEN` |
 | PATCH | `/api/admin/users/<id>` | `admin.users.edit` | `{username?, password?, role?, is_active?, current_password?}` → the user and `signed_out` (true when the edit ended the user's sessions; the panel says so only then). A new `username` or `password` needs an admin session and `current_password` (the admin's own; `PASSWORD_WRONG`, throttled per account with the Profile change, `AUTH_THROTTLED`); the own account is `SELF_EDIT`. A taken name is `USERNAME_TAKEN`, a name that is not one e-mail address `USERNAME_INVALID`. All fields or none |
 | POST | `/api/profile/password` | `self` | `{current_password, new_password}`; the other sessions end, the current one stays |
+| GET | `/api/admin/users/<id>/identities` | `admin.users` + admin role | the user's channel mappings: `[{id, requester_key, label, source, created_at}]`; `label` and `source` come from the newest job with that key |
+| POST | `/api/admin/users/<id>/identities` | `admin.users.edit` + admin role | `{requester_key}` → 201 `{identity, linked}` (200 on a repeat of the same mapping). `linked`: jobs now linked to the user. `IDENTITY_TAKEN`, `ACCOUNT_PENDING`, `REQUESTER_KEY_INVALID` |
+| DELETE | `/api/admin/users/<id>/identities/<iid>` | `admin.users.edit` + admin role | → `{moved}`: jobs whose link left the user (to the e-mail rule or none) |
+| GET | `/api/admin/requesters?q=` | `admin.users.edit` + admin role | requester keys from job history that no account maps: `[{requester_key, label, source}]`, newest first, 50 at most |
+| GET | `/api/profile/identities` | `self` | the caller's own mappings: `[{id, requester_key, source, created_at}]`, no job field |
 
 - **Who may give a role** (invite, create, `PATCH`, set role; `accounts._can_assign`): an `admin` actor may give any role. Any other actor may give only a role that is not `admin` and that conveys nothing but global panel leaves the actor holds itself: a role with a scoped (workspace or agent_view) grant, a tool grant, or any foreign-key reference to `role.code` outside `user` and `role_grant` (for example a miniapp membership by role) is admin-only to assign. The role and its grants are read under locks in the same transaction. The actor's session and the leaf of the route are checked again under the row lock, so a request that passed the listener before a reset or a grant removal cannot write.
 - Every credential change ends the account's sessions **and miniapp launches** (a launch is a bearer too): password reset, `user:password`, `user:rename`, a rename or a password set on the Edit user page, a role change and deactivation. The own password change (`POST /api/profile/password`) ends the other sessions and **all** launches, and keeps the current panel session.
@@ -242,6 +248,11 @@ the open tokens, so a deactivated pending account shows `expired`. The screen re
   removal (DECISIONS.md D-ACCOUNT-5). `password` on the `PATCH` is the Edit user page (D-ACCOUNT-6).
 - The audit is one structured log line per event, with no table and no event
   ([events.md](events.md#account-transitions-have-no-event)).
+- **Channels** (a mapping): a requester key (`jira:<accountId>`, `github:login:<login>`, …) mapped to a user
+  links that requester's jobs to the user, in the views where `agent_view/identity/link_requesters` is on
+  ([user.md](../cli/user.md#requester-links)). A mapping is admin only, as a rename is (D-ACCOUNT-6): it hands a
+  person's channel reads to an account. The audit lines `identity_mapped` / `identity_unmapped` hold the
+  `user_identity` id and `key_sha` (12 hex of SHA-256), never the key.
 
 ### Panel: Users → Roles
 
@@ -770,6 +781,9 @@ shows (`AUTH_INVALID_CREDENTIALS`, `AUTH_THROTTLED`) have their texts under `pan
 | `MAIL_BUSY` | 503 |  | invite, resend, admin reset |
 | `LAST_ADMIN` | 400 |  | role or `is_active` change, set role |
 | `ACCOUNT_IN_USE` | 409 |  | revoke an invitation of an account that other rows refer to |
+| `IDENTITY_TAKEN` | 409 |  | map a requester key that another user has |
+| `ACCOUNT_PENDING` | 409 |  | map a requester key to an account whose invitation is not accepted yet |
+| `REQUESTER_KEY_INVALID` | 400 |  | map an empty, too long (255), control-character or `user:` key |
 | `ROLE_UNKNOWN` | 400 |  | users, grants |
 | `ROLE_NOT_FOUND` | 404 |  | roles |
 | `ROLE_CODE_INVALID` | 400 |  | roles |

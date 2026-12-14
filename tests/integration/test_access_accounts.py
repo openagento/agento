@@ -107,7 +107,7 @@ def test_actor_must_be_active_with_the_role_the_route_check_saw(conn):
     plain = accounts.create_user(conn, "alice", "user", PASSWORD)
     accounts.create_user(conn, "boss", "admin", PASSWORD)  # a second usable admin, so root may be demoted
     with pytest.raises(AccessError, match="not allowed"):
-        accounts.create_user(conn, "bob", "user", PASSWORD, actor=(plain.id, "admin"))  # stale role
+        accounts.create_user(conn, "bob@example.com", "user", PASSWORD, actor=(plain.id, "admin"))  # stale role
     accounts.set_role(conn, admin.id, "user")
     with pytest.raises(AccessError, match="not allowed"):  # demoted after the route check
         accounts.update_user(conn, plain.id, password="another long password", current_password=PASSWORD,
@@ -133,11 +133,14 @@ def test_only_admin_touches_an_admin_account(conn):
     with pytest.raises(AccessError, match="not allowed"):
         accounts.set_role(conn, alice.id, "admin", actor=actor)
     with pytest.raises(AccessError, match="not allowed"):
-        accounts.create_user(conn, "eve", "admin", PASSWORD, actor=actor)
+        accounts.create_user(conn, "eve@example.com", "admin", PASSWORD, actor=actor)
     assert accounts.authenticate(conn, "root", PASSWORD) == admin
     assert accounts.get_user(conn, alice.id).role == "user"
     accounts.set_active(conn, alice.id, False, actor=actor)
-    assert accounts.create_user(conn, "bob", "user", PASSWORD, actor=actor).role == "user"
+    with pytest.raises(AccessError, match="not allowed"):  # a delegated creator invites, never sets a password
+        accounts.create_user(conn, "bob@example.com", "user", PASSWORD, actor=actor)
+    assert accounts.get_user_by_username(conn, "bob@example.com") is None
+    assert accounts.create_user(conn, "bob@example.com", "user", None, actor=actor).role == "user"
     accounts.set_role(conn, alice.id, "admin", actor=(admin.id, "admin"))
 
 

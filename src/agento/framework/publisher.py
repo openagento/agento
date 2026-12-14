@@ -5,6 +5,7 @@ import logging
 
 import pymysql
 
+from .access.identity import resolve_for_insert
 from .db import get_connection
 from .event_manager import get_event_manager
 from .events import JobPublishedEvent
@@ -106,6 +107,9 @@ def insert_job(
         cur.execute("UPDATE job SET thread_id = %s WHERE id = %s",
                     (ensure_thread(cur, agent_view_id=agent_view_id,
                                    ref=default_ref(source, reference_id, job_id)), job_id))
+    requester_user_id = resolve_for_insert(cur, requester, agent_view_id)
+    if requester_user_id is not None:
+        cur.execute("UPDATE job SET requester_user_id = %s WHERE id = %s", (requester_user_id, job_id))
     return job_id
 
 

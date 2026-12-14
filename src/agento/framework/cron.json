@@ -21,6 +21,11 @@
             "command": "tool:sync-catalog"
         },
         {
+            "name": "identity_relink",
+            "schedule": "* * * * *",
+            "command": "user:link-requesters --pending"
+        },
+        {
             "name": "outbox_prune",
             "schedule": "30 3 * * *",
             "command": "outbox:prune"

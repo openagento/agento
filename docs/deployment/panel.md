@@ -52,8 +52,8 @@ Create the first user at the CLI. The password comes from a prompt, or from stdi
 not a terminal. It never comes from argv:
 
 ```bash
-bin/agento user:create admin --role admin          # prompts twice for the password
-bin/agento user:create ci-admin --role admin < pw  # from a mode-0600 file
+bin/agento user:create admin@example.com --role admin     # prompts twice for the password
+bin/agento user:create ci-admin@example.com --role admin < pw  # from a mode-0600 file
 ```
 
 A password has 12 to 1024 characters. A client signs in with `POST /api/session` on
@@ -136,5 +136,5 @@ bash docker/smoke/proxy-smoke.sh
 ```
 
 Step 7 of the smoke signs in, launches an artifact, and redeems it through the real proxy. It
-seeds a user named `e2-smoke-user` and an artifact named `e2-smoke` at `SMOKE_AGENT_VIEW`
+seeds a user named `e2-smoke-user@example.com` and an artifact named `e2-smoke` at `SMOKE_AGENT_VIEW`
 (default `dev_01`). Run it only on a development stack.

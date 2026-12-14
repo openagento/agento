@@ -3,7 +3,7 @@
 usage: panel-launch-smoke.py <port> <password file> <agent_view id> <artifact code> <cron container> <proxy> <web>
                               <miniapp code> <mysql container>
 
-Signs in as the seeded `e2-smoke-user`, launches the seeded artifact, redeems through the apps
+Signs in as the seeded `e2-smoke-user@example.com`, launches the seeded artifact, redeems through the apps
 origin, and checks the file gate, a spoofed X-Forwarded-Uri, the replay, a miniapp action and
 its audit row (E6: preview, approve, launch), a role change, and that no credential reached a log.
 Prints one line per check and only status codes: no token is ever printed.
@@ -68,7 +68,7 @@ def cookie(headers, name):
 with open(pw_file) as f:
     password = f.read().strip()
 xhr = {"Origin": PANEL, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors"}
-status, h, body = call("POST", f"{PANEL}/api/session", body={"username": "e2-smoke-user", "password": password},
+status, h, body = call("POST", f"{PANEL}/api/session", body={"username": "e2-smoke-user@example.com", "password": password},
                        headers=xhr)
 check("login through the panel origin", status, 200)
 if status != 200:
@@ -159,7 +159,7 @@ if first:
 status, h, _ = call("OPTIONS", f"{PANEL}/api/session", headers={"Origin": APPS, "Access-Control-Request-Method": "POST"})
 check("no CORS answer to the apps origin", any(k.lower().startswith("access-control-allow") for k in h), False)
 
-subprocess.run(["docker", "exec", cron, "/opt/cron-agent/run.sh", "user:set-role", "e2-smoke-user", "admin"],
+subprocess.run(["docker", "exec", cron, "/opt/cron-agent/run.sh", "user:set-role", "e2-smoke-user@example.com", "admin"],
                capture_output=True, check=True)
 try:
     tool = f"{PANEL}/api/tools/versioned_artifact_get_current:invoke"
@@ -168,7 +168,7 @@ try:
                headers=panel)[0], 401)
     check("launch cookie after user:set-role", call("GET", file_url, headers={"Cookie": f"{name}={token}"})[0], 403)
 finally:
-    subprocess.run(["docker", "exec", cron, "/opt/cron-agent/run.sh", "user:set-role", "e2-smoke-user", "user"],
+    subprocess.run(["docker", "exec", cron, "/opt/cron-agent/run.sh", "user:set-role", "e2-smoke-user@example.com", "user"],
                    capture_output=True)
 
 logs = subprocess.run(f"docker logs --since 10m {proxy} 2>&1; docker logs --since 10m {web} 2>&1",

@@ -20,13 +20,16 @@ from . import retention, service
 _iso = service.iso
 
 
-def _conversation_json(row: dict) -> dict:
+def _conversation_json(row: dict, me: int) -> dict:
+    """`owned`: the caller's own thread. A linked reader (a requester the thread's jobs link to the
+    caller) gets `owned` false and never the owner's pin."""
+    owned = row["user_id"] == me
     return {"id": row["id"], "agent_view_id": row["agent_view_id"], "title": row["title"],
             "status": row["status"], "created_at": _iso(row["created_at"]),
             "updated_at": _iso(row["updated_at"]), "channel": row["channel"],
             "external_ref": row["external_ref"],
             "last_activity_at": _iso(row["last_activity_at"]), "live": bool(row.get("live")),
-            "pinned": row["pinned_at"] is not None}
+            "owned": owned, "pinned": owned and row["pinned_at"] is not None}
 
 
 def _run_json(row: dict, details: bool, *, admin: bool) -> dict:
@@ -36,7 +39,7 @@ def _run_json(row: dict, details: bool, *, admin: bool) -> dict:
     if not details:
         return {"execution_id": row["execution_id"], "attempt": row["attempt"],
                 "status": row["status"], "started_at": _iso(row["started_at"]),
-                "finished_at": _iso(row["finished_at"])}
+                "finished_at": _iso(row["finished_at"]), "requester": row["requester"]}
     body = {"execution_id": row["execution_id"], "job_id": row["job_id"],
             "attempt": row["attempt"], "status": row["status"],
             "started_at": _iso(row["started_at"]), "finished_at": _iso(row["finished_at"]),
@@ -44,7 +47,8 @@ def _run_json(row: dict, details: bool, *, admin: bool) -> dict:
             "credential": row["credential"], "model": row["model"],
             "input_tokens": row["input_tokens"], "output_tokens": row["output_tokens"],
             "parent_job_id": row["parent_job_id"], "depth": row["depth"],
-            "resume_job_id": row["resume_job_id"], "agent_view": row["agent_view"]}
+            "resume_job_id": row["resume_job_id"], "agent_view": row["agent_view"],
+            "requester": row["requester"]}
     if admin:
         body["tool_risk"] = service.tool_risk(row.get("tool_risk"))
     return body
@@ -54,7 +58,7 @@ def _message_json(row: dict) -> dict:
     reason = row.get("blocked_reason")
     return {"id": row["id"], "role": row["role"], "content": row["content"],
             "attachments": service.attachment_names(row.get("uploads")),
-            "client_message_id": row["client_message_id"], "job_id": row["job_id"],
+            "client_message_id": row["client_message_id"], "job_id": row["job_id"], "author": row["author"],
             "job_state": row["job_state"], "created_at": _iso(row["created_at"]),
             # A reader must be able to tell "waiting" from "stuck" (§4.5).
             "blocked": reason is not None, "blocked_reason": reason,
@@ -119,7 +123,7 @@ def index(req: Request) -> Response:
         rows, next_cursor = service.list_shared(
             req.conn, user=req.session.user, limit=limit,
             before=int(cursor) if cursor is not None else None)
-        return Response(200, {"conversations": [_conversation_json(r) for r in rows],
+        return Response(200, {"conversations": [_conversation_json(r, req.session.user.id) for r in rows],
                               "next": next_cursor})
     before = None
     if req.query.get("before"):
@@ -130,7 +134,7 @@ def index(req: Request) -> Response:
     rows = service.list_visible(req.conn, user=req.session.user, limit=limit,
                                 channels=scope == "channels",
                                 channel=req.query.get("channel") or None, before=before)
-    body = [_conversation_json(r) for r in rows]
+    body = [_conversation_json(r, req.session.user.id) for r in rows]
     if scope == "channels":
         for item, row in zip(body, rows, strict=True):
             item["cursor"] = service.channel_cursor(row)
@@ -142,7 +146,7 @@ def show(req: Request) -> Response:
     if row is None:
         return error(404, "not found", code="NOT_FOUND")
     body = _conversation_json(
-        dict(row, live=service.is_live(req.conn, conversation_id=row["id"])))
+        dict(row, live=service.is_live(req.conn, conversation_id=row["id"])), req.session.user.id)
     details = service.can_see_run_details(req.conn, req.session.user, row)
     body["run_details"] = details
     # The panel shows its channel composer only for a reader who may post (the route
@@ -185,7 +189,8 @@ def update(req: Request) -> Response:
     except service.SubmissionError as exc:
         return error(exc.status, str(exc), code=exc.code, params=exc.params)
     return Response(200, _conversation_json(
-        dict(_visible(req) or row, live=service.is_live(req.conn, conversation_id=row["id"]))))
+        dict(_visible(req) or row, live=service.is_live(req.conn, conversation_id=row["id"])),
+        req.session.user.id))
 
 
 def _may_manage(req: Request, row: dict, *, admin: bool) -> bool:

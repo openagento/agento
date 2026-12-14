@@ -7,6 +7,8 @@ export interface Thread {
   updated_at: string | null; channel: string; external_ref: string | null; last_activity_at: string | null; live: boolean;
   /** The owner pinned it to the top of their rail. A channel thread with no owner, never. */
   pinned?: boolean;
+  /** The caller's own thread. False: a channel thread the caller reads as a linked requester or by share. */
+  owned?: boolean;
 }
 
 /** Without `run_details` a row carries only the first five fields (B8). */
@@ -14,6 +16,8 @@ export interface RunRow {
   execution_id: string; attempt: number; status: string; started_at: string | null; finished_at: string | null;
   job_id?: number; type?: string; harness?: string | null; provider?: string | null; credential?: string | null;
   model?: string | null; agent_view?: string | null;
+  /** Who asked for the run: the linked user's username, else the channel's display name. Every reader. */
+  requester?: string | null;
   input_tokens?: number | null; output_tokens?: number | null;
   /** The admin role only: the run's lethal-trifecta assessment, frozen at its start. `null` for a
    *  run older than the assessment. */
@@ -69,6 +73,8 @@ export interface Message {
   stopped?: boolean;
   /** The names of the files this message carried. A message may be files and no text. */
   attachments?: string[];
+  /** The username of who posted it; null for an answer or a user that is gone. */
+  author?: string | null;
 }
 
 export const RUN_POLL_MS = 10_000;

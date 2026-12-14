@@ -24,6 +24,7 @@ from pathlib import Path
 import pymysql
 
 from agento.framework import uploads
+from agento.framework.access import identity
 from agento.framework.access.accounts import User, can_reach, get_user, has_operation, scope_is_active
 from agento.framework.artifacts_dir import attachments_delivered
 from agento.framework.channels.registry import get_channel
@@ -155,13 +156,55 @@ _FROM = "FROM conversation c LEFT JOIN agent_view v ON v.id = c.agent_view_id "
 _SELECT = "SELECT c.*, v.workspace_id " + _FROM
 
 
-def _reachable(conn, row: dict, user: User, *, scopes: dict | None = None) -> bool:
+def _linked(conn, row: dict, user: User) -> bool:
+    """Has the thread a job of the conversation's view whose requester is linked to this user now
+    (`identity.LINK_CURRENT`)?
+    A list query gives it as `row["linked"]`; one row (show) reads it here."""
+    if "linked" in row:
+        return bool(row["linked"])
+    if row["thread_id"] is None:
+        return False
+    with conn.cursor() as cur:
+        cur.execute("SELECT EXISTS (SELECT 1 FROM job j WHERE j.thread_id = %(thread)s"
+                    " AND j.agent_view_id = %(view)s AND " + identity.LINK_CURRENT + ") AS linked",
+                    {"thread": row["thread_id"], "view": row["agent_view_id"], **identity.link_params(user)})
+        return bool(cur.fetchone()["linked"])
+
+
+def _link_on(conn, agent_view_id: int, flags: dict | None) -> bool:
+    if flags is None:
+        return identity.link_enabled(conn, agent_view_id)
+    if agent_view_id not in flags:
+        flags[agent_view_id] = identity.link_enabled(conn, agent_view_id)
+    return flags[agent_view_id]
+
+
+def _may_read(conn, row: dict, user: User, flags: dict | None) -> bool:
+    """The non-owner, non-admin half of the gate: a channel share, else a linked requester.
+
+    The channel decides first. Its False (a refused share, a disabled channel, a failing seam) is never
+    overridden by a link (SEC-9), and a channel that has `conversation_access` decides read alone. Only
+    a channel without that member ("no opinion") lets a link grant read, and only where the view has
+    `identity/link_requesters` on."""
+    if row["channel"] == PANEL_CHANNEL or row["agent_view_id"] is None:
+        return False
+    access = channel_access(conn, user, row, "read")
+    if access is True:
+        return True
+    if access is False or _seam(row["channel"], "conversation_access") is not None:
+        return False
+    return _linked(conn, row, user) and _link_on(conn, row["agent_view_id"], flags)
+
+
+def _reachable(conn, row: dict, user: User, *, scopes: dict | None = None,
+               flags: dict | None = None) -> bool:
     """Owner (or admin, or a reader the channel grants), reach over the row's scope, and
     that scope still active.
 
     A channel conversation may be shared: its channel answers `conversation_access(...,
     "read")` for a caller who is neither the owner nor an admin. Only True passes, and only
-    with a view to check reach on; the panel channel is never asked.
+    with a view to check reach on; the panel channel is never asked. A channel with no such
+    member lets a linked requester read (`_may_read`).
 
     A conversation whose `agent_view_id` is NULL lost its view to a delete (§3.2's
     `ON DELETE SET NULL`). There is no scope left to reach or to deactivate, so it stays
@@ -171,9 +214,7 @@ def _reachable(conn, row: dict, user: User, *, scopes: dict | None = None) -> bo
     agent_view alone, and a page of one user's threads is a handful of distinct views. It
     keeps this the ONE gate while a list costs a query per view instead of per row (CODE-8).
     """
-    if row["user_id"] != user.id and user.role != "admin" and (
-            row["channel"] == PANEL_CHANNEL or row["agent_view_id"] is None
-            or channel_access(conn, user, row, "read") is not True):
+    if row["user_id"] != user.id and user.role != "admin" and not _may_read(conn, row, user, flags):
         return False
     if row["agent_view_id"] is None:
         return True
@@ -238,17 +279,67 @@ def list_visible(conn, *, user: User, limit: int, channels: bool = False,
             params.extend(before)
         order = "ORDER BY COALESCE(c.last_activity_at, c.created_at) DESC, c.id DESC "
     else:
-        where, params = "WHERE c.user_id = %s AND c.status = 'active' ", [user.id]
-        # Pinned first, newest pin first; the rest by activity. `limit` is raised by the pin
-        # cap below, so the page still holds `limit` unpinned rows when every pin is used.
-        order = ("ORDER BY (c.pinned_at IS NULL), c.pinned_at DESC, "
-                 "c.updated_at DESC, c.id DESC ")
-        limit += MAX_PINNED
+        return _list_mine(conn, user, limit + MAX_PINNED)
     with conn.cursor() as cur:
         cur.execute(select + where + order + "LIMIT %s", (*params, limit))
         rows = list(cur.fetchall())
     scopes: dict[int, bool] = {}
     return [r for r in rows if _reachable(conn, r, user, scopes=scopes)]
+
+
+# Only a job of the conversation's own view counts: a sub-agent job of another view may share the thread, and
+# its requester must not reach a conversation of a view whose flag and reach were never checked for it (SEC-7).
+_LINKED_THREADS = ("c.thread_id IN (SELECT j.thread_id FROM job j WHERE j.agent_view_id = c.agent_view_id AND "
+                   + identity.LINK_CURRENT + ")")
+
+
+def _linked_scope(conn, user: User, scopes: dict, flags: dict) -> tuple[list[int], list[str]]:
+    """The views and channels where the caller's linked threads may show: reached, active, the
+    flag on, and a channel with no `conversation_access` member. Computed before the list query, so
+    its LIMIT counts only rows the gate keeps; the cost follows the caller's linked views."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT DISTINCT c.agent_view_id, c.channel, v.workspace_id FROM conversation c "
+                    "JOIN agent_view v ON v.id = c.agent_view_id JOIN workspace w ON w.id = v.workspace_id "
+                    "WHERE c.status = 'active' AND c.channel <> %(panel)s AND v.is_active = 1 "
+                    "AND w.is_active = 1 AND " + _LINKED_THREADS,
+                    {"panel": PANEL_CHANNEL, **identity.link_params(user)})
+        pairs = cur.fetchall()
+    views, channels = set(), set()
+    for pair in pairs:
+        view = pair["agent_view_id"]
+        if _seam(pair["channel"], "conversation_access") is not None:
+            continue
+        if view not in scopes:  # the SQL above checked the active half of the scope
+            scopes[view] = can_reach(conn, user, workspace_id=pair["workspace_id"], agent_view_id=view)
+        if scopes[view] and _link_on(conn, view, flags):
+            views.add(view)
+            channels.add(pair["channel"])
+    return sorted(views), sorted(channels)
+
+
+def _list_mine(conn, user: User, limit: int) -> list[dict]:
+    """The caller's own threads and the channel threads linked to them, pinned first (own pins
+    only), then by activity. `owned` / `linked` tell the two branches apart for the gate."""
+    scopes: dict[int, bool] = {}
+    flags: dict[int, bool] = {}
+    views, channels = _linked_scope(conn, user, scopes, flags)
+    params: dict = {**identity.link_params(user), "panel": PANEL_CHANNEL, "limit": limit}
+    sql = ("SELECT c.*, v.workspace_id, " + _LIVE + ", c.pinned_at AS sort_pin, 1 AS owned, 0 AS linked "
+           + _FROM + "WHERE c.user_id = %(me)s AND c.status = 'active' ")
+    if views:
+        params.update({f"v{i}": v for i, v in enumerate(views)})
+        params.update({f"c{i}": c for i, c in enumerate(channels)})
+        sql += ("UNION ALL SELECT c.*, v.workspace_id, " + _LIVE + ", NULL, 0, 1 " + _FROM
+                + "WHERE c.status = 'active' AND c.channel <> %(panel)s "
+                "AND NOT c.user_id <=> %(me)s "  # not the caller's own: the owner branch has those
+                f"AND c.agent_view_id IN ({', '.join(f'%(v{i})s' for i in range(len(views)))}) "
+                f"AND c.channel IN ({', '.join(f'%(c{i})s' for i in range(len(channels)))}) "
+                "AND " + _LINKED_THREADS + " ")
+    sql += "ORDER BY (sort_pin IS NULL), sort_pin DESC, updated_at DESC, id DESC LIMIT %(limit)s"
+    with conn.cursor() as cur:
+        cur.execute(sql, params)
+        rows = list(cur.fetchall())
+    return [r for r in rows if _reachable(conn, r, user, scopes=scopes, flags=flags)]
 
 
 def list_shared(conn, *, user: User, limit: int, before: int | None
@@ -283,13 +374,15 @@ def list_shared(conn, *, user: User, limit: int, before: int | None
         cur.execute("SELECT c.*, v.workspace_id, " + _LIVE + _FROM
                     + f"WHERE c.thread_id IN ({','.join(['%s'] * len(page))}) "
                     "AND c.status = 'active' ORDER BY c.thread_id DESC", page)
-        rows = list(cur.fetchall())
+        rows = [dict(r, linked=False) for r in cur.fetchall()]  # read by its share, never by a link
     scopes: dict[int, bool] = {}
     return ([r for r in rows if _reachable(conn, r, user, scopes=scopes)],
             page[-1] if len(page) == limit else None)
 
 
 MAX_RUNS = 50
+_BY_MAPPING = identity.link_by_mapping("ru.id")
+_BY_EMAIL = identity.link_by_email("ru.username")
 
 
 def list_runs(conn, *, conversation_id: int) -> list[dict]:
@@ -304,13 +397,26 @@ def list_runs(conn, *, conversation_id: int) -> list[dict]:
             "       COALESCE(e.provider, j.provider) AS provider, "
             "       COALESCE(j.model, e.model) AS model, c.label AS credential, "
             "       j.input_tokens, j.output_tokens, j.parent_job_id, j.depth, j.resume_job_id, "
-            "       v.code AS agent_view, e.tool_risk "
+            "       v.code AS agent_view, e.tool_risk, "
+            # The parts of the requester label (identity.show_requester): a stale link (a rename or an unmap
+            # whose relink is pending, the flag off) names whoever holds that id now, so the label checks the
+            # whole rule again (SEC-7).
+            "       j.requester_key, j.agent_view_id AS job_view, cv.agent_view_id AS conversation_view, ru.username, "
+            "       " + _BY_MAPPING + " AS by_mapping, " + _BY_EMAIL + " AS by_email, "
+            "       CASE WHEN JSON_TYPE(j.requester_meta->'$.display_name') = 'STRING' "
+            "         THEN j.requester_meta->>'$.display_name' END AS display_name "
             "FROM execution e LEFT JOIN job j ON j.id = e.job_id "
+            "LEFT JOIN `user` ru ON ru.id = j.requester_user_id "
             "LEFT JOIN credential c ON c.id = e.credential_id "
             "LEFT JOIN agent_view v ON v.id = j.agent_view_id "
+            "LEFT JOIN conversation cv ON cv.id = e.conversation_id "
             "WHERE e.conversation_id = %s ORDER BY e.started_at DESC, e.id DESC LIMIT %s",
             (conversation_id, MAX_RUNS))
-        return list(cur.fetchall())
+        rows = list(cur.fetchall())
+    flags: dict = {}
+    parts = ("requester_key", "job_view", "conversation_view", "username", "by_mapping", "by_email", "display_name")
+    return [{**{k: v for k, v in r.items() if k not in parts}, "requester": identity.show_requester(conn, r, flags)}
+            for r in rows]
 
 
 def tool_risk(value: object) -> dict | None:
@@ -352,8 +458,9 @@ def list_messages(conn, *, conversation_id: int, limit: int) -> list[dict]:
     with conn.cursor() as cur:
         cur.execute(
             "SELECT m.id, m.role, m.content, m.uploads, m.client_message_id, m.job_id, m.job_state, "
-            "       m.created_at, j.status AS job_status, j.session_id, j.error_class "
+            "       m.created_at, j.status AS job_status, j.session_id, j.error_class, au.username AS author "
             "FROM message m LEFT JOIN job j ON j.id = m.job_id "
+            "LEFT JOIN `user` au ON au.id = m.author_user_id "
             "WHERE m.conversation_id = %s ORDER BY m.created_at, m.id LIMIT %s",
             (conversation_id, limit),
         )

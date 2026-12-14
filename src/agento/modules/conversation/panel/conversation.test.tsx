@@ -642,6 +642,24 @@ describe("the thread view, history and triggers", () => {
     expect(screen.queryByText("No messages yet")).toBeNull();
   });
 
+  it("a channel trigger names who asked; a user turn names its author when it is not the reader", async () => {
+    captureHub();
+    await stubApi({
+      "/api/conversation/threads/5/timeline": () => page([
+        ev("run.started", "x", { job_id: 3, source: "jira", reference_id: "PROJ-1", prompt: "PROJ-1 is due" }, 1),
+        ev("assistant.message", "x", { content: "Done." }, 2),
+      ]),
+      "/api/conversation/threads/5/messages": () => [{ ...msg(7, "user", "from bob"), author: "bob" }, { ...msg(8, "user", "from me"), author: "ann" }],
+      "/api/conversation/threads/5": () => ({ ...thread("jira"), runs: [{ execution_id: "x", attempt: 1, status: "succeeded",
+        started_at: null, finished_at: null, requester: "Ann Smith" }] }),
+    });
+    render(<View threadId={5} />, { wrapper });
+    expect(await screen.findByText("From jira · PROJ-1 · by Ann Smith")).toBeInTheDocument();
+    expect(screen.getByText("bob")).toBeInTheDocument();
+    // The reader's own message carries no name.
+    expect(screen.queryByText("ann")).toBeNull();
+  });
+
   it("an empty timeline still shows the messages", async () => {
     captureHub();
     await stubApi({
@@ -1257,11 +1275,18 @@ describe("the rail", () => {
     expect(screen.queryByRole("button", { name: "Conversation actions" })).toBeNull();
   });
 
+  it("a channel thread in Mine that the reader does not own (a linked requester) has no actions", async () => {
+    await stubApi({ ...views, "/api/conversation/threads": () => [row(4, "PROJ-2", { channel: "jira", owned: false })] }, []);
+    render(<Rail current={null} close={() => {}} />, { wrapper });
+    expect(await screen.findByText("PROJ-2")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Conversation actions" })).toBeNull();
+  });
+
   it("the owner of a schedule conversation manages it in Mine; a reader in Shared with me does not", async () => {
     const api = await stubApi({
-      ...views, "/api/conversation/threads": () => [row(1, "My digest", { channel: "scheduler" })],
-      "PATCH /api/conversation/threads/1": () => row(1, "My digest", { channel: "scheduler" }),
-      "GET /api/conversation/threads?scope=shared": () => ({ conversations: [row(8, "Bob digest", { channel: "scheduler" })], next: null }),
+      ...views, "/api/conversation/threads": () => [row(1, "My digest", { channel: "scheduler", owned: true })],
+      "PATCH /api/conversation/threads/1": () => row(1, "My digest", { channel: "scheduler", owned: true }),
+      "GET /api/conversation/threads?scope=shared": () => ({ conversations: [row(8, "Bob digest", { channel: "scheduler", owned: false })], next: null }),
     }, []);
     render(<Rail current={null} close={() => {}} />, { wrapper });
     expect(await screen.findByText("My digest")).toBeInTheDocument();

@@ -90,5 +90,13 @@
     "showInDefault": true,
     "showInWorkspace": true,
     "showInAgentView": true
+  },
+  "identity/link_requesters": {
+    "type": "boolean",
+    "label": "Link requesters to panel users",
+    "description": "A linked user reads every channel conversation in this view where they asked for a job, except in channels with their own access rule.",
+    "showInDefault": true,
+    "showInWorkspace": true,
+    "showInAgentView": true
   }
 }

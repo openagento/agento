@@ -174,6 +174,17 @@ describe("Users: status and row actions", () => {
   });
 });
 
+describe("Users: a name that is not an e-mail address", () => {
+  it("says the jobs of that person link only through a mapping, and only on that row", async () => {
+    await stubApi(base);
+    show();
+    await screen.findByText("legacy");
+    const hint = "Not an e-mail address: the jobs of this person link to this account only through a channel mapping.";
+    expect(within(rowOf("legacy")).getByText(hint)).toBeInTheDocument();
+    expect(screen.getAllByText(hint)).toHaveLength(1);
+  });
+});
+
 describe("Users: invite", () => {
   const fill = (name: string) => {
     fireEvent.change(screen.getByRole("textbox", { name: /^E-mail address/ }), { target: { value: name } });

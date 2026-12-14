@@ -75,13 +75,13 @@ def test_the_instance_language_follows_a_real_config_write_and_new_accounts_get_
     assert bootstrap["locale"] == "pl"
     assert bootstrap["messages"]["panel"] == i18n.current().login["pl"].messages
     admin = accounts.create_user(conn, "root", "admin", PASSWORD)
-    created = api.admin_create_user(request(conn, admin, {"username": "by-api", "role": "user",
+    created = api.admin_create_user(request(conn, admin, {"username": "by-api@example.com", "role": "user",
                                                            "password": PASSWORD}))
     assert (created.status, created.body["ui_locale"]) == (201, "pl")
     monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
     UserCreateCommand().run(conn, Namespace(username="by-cli", role="user"))
 
-    assert stored(conn) == {"before": "en", "by-api": "pl", "by-cli": "pl", "root": "pl"}
+    assert stored(conn) == {"before": "en", "by-api@example.com": "pl", "by-cli": "pl", "root": "pl"}
     kept = api.get_session(request(conn, accounts.get_user(conn, before.id))).body
     assert (kept["user"]["ui_locale"], kept["locale"]["effective"], kept["locale"]["instance"]) == ("en", "en", "pl")
 

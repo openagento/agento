@@ -38,12 +38,12 @@ routes (`web/routes_registry.load_module_routes`), so the seam answers there too
 
 | Gate | Without the seam | With the seam |
 |---|---|---|
-| Read (`service._reachable`, behind every read route and the stream) | owner or admin, then reach over the view and an active view | also a caller for whom `read` is True. Reach and an active view are still checked, and a conversation with no view is not readable this way. |
+| Read (`service._reachable`, behind every read route and the stream) | owner or admin, then reach over the view and an active view; also a [linked requester](#a-linked-requester) | also a caller for whom `read` is True. Reach and an active view are still checked, and a conversation with no view is not readable this way. A channel with this member decides read alone: a link grants nothing there. |
 | Write (post, regenerate: `service.can_write_channel`) | admin, or the `conversation.channel_write` grant | also a caller for whom `write` is True. The thread still needs an `external_ref` (409 `read_only`) and a view. |
 | Rename, pin (`PATCH`) | owner or admin of a panel thread | on a channel thread, its owner only. A reader by share gets 403. |
 | Archive (`DELETE` route) | whoever reads the thread | on a channel thread, its owner or an admin. A reader by share gets 403. |
 | Delete (`service.delete_conversation`, retention) | always | refused when `delete` is False or the channel is unknown. Retention selects only the conversations of registered channels, and moves a refused row to the back of its queue (`updated_at`), so refused rows do not fill every batch. |
-| Unblock, messages, events, timeline, stream | read | read (a reader by share may unblock: it grants nothing new). |
+| Unblock, messages, events, timeline, stream | read (a linked reader may unblock: it grants nothing new) | read (a reader by share may unblock: it grants nothing new). |
 
 A post and a regenerate are checked again at submission (`service.submit_message` with
 `writer=`), in the transaction that inserts the message (SEC-7). The route checked before any
@@ -69,6 +69,31 @@ after the route's check refuses with 403 (SEC-7).
 
 A channel thread is `channel != 'panel'`, never `user_id IS NULL`: a channel conversation may have
 an owner. `tests/unit/modules/conversation/test_channel_branch_guard.py` guards this (CLS-1).
+
+## A linked requester
+
+A job links to the panel user who asked for it (`job.requester_user_id`, see
+[user.md](../cli/user.md#requester-links)). That user may read the channel thread of the job, as a
+reader, never as its owner. All of these must be true; `service._may_read` checks them in this order:
+
+1. The thread is a channel thread (not `panel`) and it has a view.
+2. The channel has **no** `conversation_access` member. Its False (a refused share, a disabled
+   channel, a member that raises) is never overridden by a link (SEC-9). A channel with the member
+   decides read alone; today that is the scheduler, whose jobs carry `user:` keys, which never grant
+   read.
+3. A job of the thread is linked to the caller **now**: `identity.LINK_CURRENT` checks the stored
+   link against the current mapping or e-mail, so a stale link (a relink still pending) grants
+   nothing. A `user:<id>` key (a schedule or panel run) never grants read.
+4. `agent_view/identity/link_requesters` is on for the view.
+5. Reach over the view, and an active view and workspace, as for every reader.
+
+A linked reader gets `owned: false`: no rename, no pin, no archive, and a post needs the
+`conversation.channel_write` grant like any other reader. The owner's pin does not show in the
+reader's list. The "mine" list (`service._list_mine`) finds the caller's linked views first (one
+query on `idx_job_requester_user`), keeps those the caller reaches with the flag on, and adds the
+linked threads of those views to the owner list in one `UNION ALL` query, so the `LIMIT` counts only
+rows the gate keeps. A caller with no linked thread runs the same list query as before, with no flag
+read. The shared list never asks for links: a shared row is read by its share.
 
 ## The shared list
 

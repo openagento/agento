@@ -133,6 +133,7 @@
   "tool.web_searching_alone": "Przeszukiwanie sieci",
   "trigger.followup": "Kontynuacja",
   "trigger.from": "Źródło: {from}",
+  "trigger.by": "od {name}",
   "view.actions": "Akcje rozmowy",
   "view.back": "Wróć do rozmowy",
   "view.detail.attempt": "Próba",

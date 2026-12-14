@@ -8,6 +8,7 @@ DEFAULT-scope fan-out guard.
 """
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
@@ -67,7 +68,8 @@ def bitbucket_env():
 def _comments_pr(comment_time=T3):
     return {
         "workspace": "acme", "repo": "api", "id": 42, "title": "Add X", "updated_on": T3,
-        "comments": [{"id": "r1", "author_uuid": REV, "created_on": comment_time, "deleted": False, "resolved": False}],
+        "comments": [{"id": "r1", "author_uuid": REV, "author_display_name": "Rev Iewer",
+                      "created_on": comment_time, "deleted": False, "resolved": False}],
         "commits": [],
     }
 
@@ -101,7 +103,25 @@ def test_comments_lane_writes_job_with_requester(int_db_config, bitbucket_env):
     assert row["reference_id"] == "acme/api:42"
     assert row["requester_key"] == f"bitbucket:account:{REV}"
     assert row["requester_trust"] == "account"
+    assert json.loads(row["requester_meta"])["display_name"] == "Rev Iewer"
     assert row["priority"] == 50
+
+
+@respx.mock
+def test_a_record_without_a_display_name_still_publishes(int_db_config, bitbucket_env):
+    bitbucket_env("ws-bb-dn", "av-bb-dn", enabled="1", bitbucket_workspace="acme",
+                  bitbucket_account_uuid=AGENT, repo_allowlist="api")
+    respx.post(f"{TOOLBOX_URL}/api/bitbucket/open-prs").mock(
+        return_value=Response(200, json={"pull_requests": [_changes_pr()], "errors": []})
+    )
+    conn = _test_connection(autocommit=True)
+    try:
+        assert run_lane(int_db_config, conn, TOOLBOX_URL, logger, lane="changes") == 1
+    finally:
+        conn.close()
+    meta = json.loads(fetch_all_jobs()[0]["requester_meta"])
+    assert "display_name" not in meta
+    assert meta["reviewer_uuid"] == REV
 
 
 @respx.mock

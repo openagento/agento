@@ -118,6 +118,12 @@ def test_capability_and_audit_take_a_string_version_id():
         conn.close()
 
 
+def _legacy_job_names(rows):
+    """A migrated `job` keeps the names it had as `jobs` (`fk_jobs_schedule`, `idx_jobs_dequeue`);
+    000_init.sql spells them `job_`. Same keys, so the parity check reads them as one name."""
+    return sorted(tuple(v.replace("_jobs_", "_job_") if isinstance(v, str) else v for v in row) for row in rows)
+
+
 def _columns(database):
     conn = _root_connection()
     try:
@@ -126,15 +132,22 @@ def _columns(database):
                 "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT "
                 "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = %s "
                 "AND TABLE_NAME IN ('role', 'user', 'session', 'launch', 'role_grant', "
-                "'toolbox_capability', 'tool_invocation') ORDER BY TABLE_NAME, ORDINAL_POSITION",
+                "'toolbox_capability', 'tool_invocation', 'job', 'user_identity', 'identity_relink') "
+                "ORDER BY TABLE_NAME, ORDINAL_POSITION",
                 (database,))
             columns = cur.fetchall()
             cur.execute(
                 "SELECT TABLE_NAME, CONSTRAINT_NAME, CONSTRAINT_TYPE FROM "
                 "information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = %s "
                 "ORDER BY TABLE_NAME, CONSTRAINT_NAME", (database,))
-            constraints = [c for c in cur.fetchall() if c[0] in ("role", *TABLES)]
-        return columns, constraints
+            constraints = [c for c in cur.fetchall()
+                           if c[0] in ("role", "job", "user_identity", "identity_relink", *TABLES)]
+            cur.execute(
+                "SELECT TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX, COLUMN_NAME FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA = %s AND TABLE_NAME IN ('job', 'user_identity', 'identity_relink') "
+                "ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX", (database,))
+            indexes = cur.fetchall()
+        return columns, _legacy_job_names(constraints), _legacy_job_names(indexes)
     finally:
         conn.close()
 
@@ -154,3 +167,30 @@ def test_fresh_install_matches_the_migrated_schema():
         with root.cursor() as cur:
             cur.execute(f"DROP DATABASE IF EXISTS {fresh}")
         root.close()
+
+
+def test_065_replays_after_lost_marker():
+    """A crash after the DDL but before the marker re-runs 065: every statement is skipped
+    or a no-op, the marker comes back and the tables are unchanged."""
+    path = Path(fw.__file__).parent / "sql" / "065_requester_user.sql"
+    conn = _test_connection(autocommit=True)
+
+    def shapes():
+        with conn.cursor() as cur:
+            out = []
+            for table in ("job", "user_identity", "identity_relink"):
+                cur.execute(f"SHOW CREATE TABLE {table}")
+                out.append(cur.fetchone()["Create Table"])
+        return out
+
+    try:
+        before = shapes()
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM schema_migration WHERE version = '065_requester_user'")
+        apply_migration(conn, "065_requester_user", path)
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS n FROM schema_migration WHERE version = '065_requester_user'")
+            assert cur.fetchone()["n"] == 1
+        assert shapes() == before
+    finally:
+        conn.close()

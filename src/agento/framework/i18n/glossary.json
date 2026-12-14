@@ -12,6 +12,7 @@
     "priority": "priorytet",
     "API key": "klucz\\p{L}* API",
     "connector": "konektor",
-    "login name": "nazw\\p{L}* logowania"
+    "login name": "nazw\\p{L}* logowania",
+    "channel account": "kont\\p{L}* kanał"
   }
 }

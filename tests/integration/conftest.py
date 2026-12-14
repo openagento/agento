@@ -351,6 +351,7 @@ _WIPED_TABLES = (
     "launch", "session", "role_grant", "`user`", "credential_login", "limit_bucket",
     "outlook_poll_cursor", "miniapp", "miniapp_activation", "miniapp_member",
     "versioned_artifact", "versioned_artifact_audit", "thread", "schedule_member", "schedule_audit",
+    "user_identity", "identity_relink",
 )
 
 

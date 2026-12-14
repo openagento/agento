@@ -406,6 +406,14 @@ limits. Still open:
 - The toolbox `schedule_member: SELECT` grant is unused by the tools (OP-1 does not use
   members): use it or drop it.
 
+### ⚪ Requester user link — follow-ups (D-IDENTITY-1 to D-IDENTITY-4)
+
+- Run a job as the linked user, so the user's role grants limit the tools.
+- A verified-email flag on `user`, so an e-mail link needs a proved address.
+- A requester directory table, if `identity.requester_options` (a scan of `job`) gets slow.
+- Remove `user:create` with a plain name (it warns today).
+- A self-service mapping by the user (today an admin maps).
+
 ### ✅ Toolbox-managed MCP gateway (release 1: remote servers)
 
 Shipped: the `mcp_gateway` module (connectors, [docs/modules/mcp_gateway.md](docs/modules/mcp_gateway.md)).

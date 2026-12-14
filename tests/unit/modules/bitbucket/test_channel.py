@@ -1,5 +1,7 @@
 from unittest.mock import patch
 
+import pytest
+
 from agento.framework.channels import registry
 from agento.framework.job_models import AgentType, RequesterTrust
 from agento.modules.bitbucket.src.channel import (
@@ -133,3 +135,18 @@ def test_publish_pr_changes_lane_no_event_skips(mock_publish):
     )
     assert ok is False
     mock_publish.assert_not_called()
+
+
+# --- G-17: no reviewer uuid is no requester (never `bitbucket:account:None`) ------------------------
+
+@pytest.mark.parametrize("lane", ["comments", "changes"])
+@pytest.mark.parametrize("uuid", [None, "", "  "])
+@patch("agento.modules.bitbucket.src.channel.publish", return_value=True)
+def test_publish_pr_without_reviewer_uuid_has_no_requester(mock_publish, uuid, lane):
+    pr = _comments_pr() if lane == "comments" else _changes_pr()
+    if lane == "comments":
+        pr["comments"][1]["author_uuid"] = uuid
+    else:
+        pr["changes_requests"][0]["user_uuid"] = uuid
+    BitbucketPublisher().publish_pr(object(), pr, lane=lane, agent_view_id=7, priority=50, account_uuid=AGENT)
+    assert mock_publish.call_args.kwargs["requester"] is None

@@ -189,7 +189,7 @@ class TestApplyMigration:
                      id="021-toolbox-mcp-calls"),
         pytest.param(("toolbox_mcp_connected BOOLEAN DEFAULT NULL", "('025_job_toolbox_mcp_connected')"),
                      id="025-toolbox-mcp-connected"),
-        pytest.param(("requester_key VARCHAR(255) NULL", "requester_email VARCHAR(320) NULL",
+        pytest.param(("requester_key VARCHAR(255) ", "requester_email VARCHAR(320) ",  # 065 adds the collation
                       "requester_trust VARCHAR(32) NOT NULL DEFAULT 'claimed'", "requester_meta JSON NULL",
                       "KEY idx_job_requester_key (requester_key)",
                       "KEY idx_job_requester_email (requester_email)", "('026_job_requester')"),
@@ -238,6 +238,14 @@ class TestApplyMigration:
                       "CONSTRAINT fk_account_token_user FOREIGN KEY (user_id)\n REFERENCES `user` (id) ON DELETE CASCADE",
                       "('063_account_management')"),
                      id="063-account-management"),
+        pytest.param(("requester_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,",
+                      "requester_email VARCHAR(320) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,",
+                      "requester_user_id INT UNSIGNED NULL,",
+                      "KEY idx_job_requester_user (requester_user_id, id),",
+                      "CREATE TABLE IF NOT EXISTS user_identity (",
+                      "requester_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,",
+                      "CREATE TABLE IF NOT EXISTS identity_relink (", "('065_requester_user')"),
+                     id="065-requester-user"),
     ])
     def test_fresh_init_includes_the_migration_effect(self, needles):
         # Column alignment in the init DDL is cosmetic, so collapse runs of spaces.

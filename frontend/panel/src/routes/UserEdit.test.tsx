@@ -1,7 +1,7 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { onlineManager } from "@tanstack/react-query";
 import { Link, Route, Routes } from "react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { queryClient } from "@agento/api";
 import { UserEdit } from "./UserEdit";
 import { ALL_LEAVES, mutationCacheText, renderAt, stubApi, teardown } from "./admin/testing";
@@ -252,5 +252,130 @@ describe("Edit user", () => {
     expect(await screen.findByText("You do not have the right to do this.")).toBeInTheDocument();
     expect(screen.queryByLabelText("Your password")).toBeNull();
     expect(api.calls("GET", "/api/admin/users")).toEqual([]);
+  });
+});
+
+describe("Edit user: channels", () => {
+  const MAPPED = [{ id: 9, requester_key: "jira:acc-1", label: "Bob B", source: "jira", created_at: "2026-12-13T10:00:00Z" }];
+  const OPTIONS = [{ requester_key: "github:bobby", label: "bobby", source: "github" }, { requester_key: "jira:acc-7", label: null, source: "jira" }];
+  const channels = () => screen.getByRole("list", { name: "Channels" });
+  const pick = async (name: string) => {
+    fireEvent.click(await screen.findByRole("combobox", { name: "Add a channel account" }));
+    fireEvent.click(await screen.findByRole("option", { name, hidden: true }));
+  };
+
+  it("puts Add level with the input: the label above and the hint below the row", async () => {
+    await stubApi({ ...base, "/api/admin/users/2/identities": () => MAPPED, "/api/admin/requesters": () => OPTIONS });
+    show();
+    const row = (await screen.findByRole("button", { name: "Add" })).parentElement!;
+    expect(row).toContainElement(screen.getByRole("combobox", { name: "Add a channel account" }));
+    expect(row).not.toHaveTextContent("Add a channel account");
+    expect(row).not.toHaveTextContent("The list shows the accounts");
+  });
+
+  it("lists the mapped accounts and adds one at once, with the count of linked jobs", async () => {
+    let mapped = MAPPED;
+    const api = await stubApi({
+      ...base, "/api/admin/users/2/identities": () => mapped, "/api/admin/requesters": () => OPTIONS,
+      "POST /api/admin/users/2/identities": () => {
+        mapped = [...MAPPED, { id: 10, requester_key: "github:bobby", label: "bobby", source: "github", created_at: "x" }];
+        return { identity: mapped[1], linked: 3 };
+      },
+    });
+    show();
+    expect(await within(await screen.findByRole("list", { name: "Channels" })).findByText(/Bob B · jira:acc-1/)).toBeInTheDocument();
+    await pick("bobby · github:bobby");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByText("Added. 3 jobs are now linked to this user.")).toBeInTheDocument();
+    expect(api.calls("POST", "/api/admin/users/2/identities").map((c) => c.body)).toEqual([{ requester_key: "github:bobby" }]);
+    expect(await within(channels()).findByText(/bobby · github:bobby/)).toBeInTheDocument();
+    // Saved at once: the form's Save is still off.
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("an account another user has shows the refusal at the field", async () => {
+    await stubApi({ ...base, "/api/admin/users/2/identities": () => [], "/api/admin/requesters": () => OPTIONS,
+      "POST /api/admin/users/2/identities": refused(409, "IDENTITY_TAKEN") });
+    show();
+    expect(await screen.findByText("No channel account is mapped. Jobs link by the e-mail address only.")).toBeInTheDocument();
+    await pick("jira:acc-7");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByText("This channel account is already mapped to another user.")).toBeInTheDocument();
+    expect(screen.queryByText("server words")).toBeNull();
+  });
+
+  it("removes a mapping and says how many jobs moved", async () => {
+    let mapped = MAPPED;
+    const api = await stubApi({ ...base, "/api/admin/users/2/identities": () => mapped,
+      "DELETE /api/admin/users/2/identities/9": () => { mapped = []; return { moved: 2 }; } });
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Remove jira:acc-1" }));
+    expect(await screen.findByText("Removed. 2 jobs are no longer linked to this user.")).toBeInTheDocument();
+    expect(api.calls("DELETE", "/api/admin/users/2/identities/9")).toHaveLength(1);
+    expect(await screen.findByText("No channel account is mapped. Jobs link by the e-mail address only.")).toBeInTheDocument();
+  });
+
+  it("after an add the options are read again, so the mapped account leaves the list", async () => {
+    let options = OPTIONS;
+    const api = await stubApi({ ...base, "/api/admin/users/2/identities": () => [], "/api/admin/requesters": () => options,
+      "POST /api/admin/users/2/identities": () => { options = OPTIONS.slice(1); return { identity: MAPPED[0], linked: 0 }; } });
+    show();
+    await pick("bobby · github:bobby");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await screen.findByText("Added. 0 jobs are now linked to this user.");
+    const before = api.calls("GET", "/api/admin/requesters").length;
+    fireEvent.click(screen.getByRole("combobox", { name: "Add a channel account" }));
+    await waitFor(() => expect(api.calls("GET", "/api/admin/requesters").length).toBeGreaterThan(before));
+    expect(await screen.findByRole("option", { name: "jira:acc-7", hidden: true })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "bobby · github:bobby", hidden: true })).toBeNull();
+  });
+
+  it("reads the options again every 30 s while the list is open, and not when closed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = await stubApi({ ...base, "/api/admin/users/2/identities": () => [], "/api/admin/requesters": () => OPTIONS });
+      show();
+      await screen.findByText("No channel account is mapped. Jobs link by the e-mail address only.");
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(api.calls("GET", "/api/admin/requesters")).toHaveLength(0);
+      fireEvent.click(screen.getByRole("combobox", { name: "Add a channel account" }));
+      await waitFor(() => expect(api.calls("GET", "/api/admin/requesters")).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(31_000);
+      await waitFor(() => expect(api.calls("GET", "/api/admin/requesters")).toHaveLength(2));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows every option the server found, even when its label lacks the search", async () => {
+    const api = await stubApi({ ...base, "/api/admin/users/2/identities": () => [], "/api/admin/requesters": () => OPTIONS });
+    show();
+    await screen.findByText("No channel account is mapped. Jobs link by the e-mail address only.");
+    const box = screen.getByRole("combobox", { name: "Add a channel account" });
+    fireEvent.click(box);
+    box.focus();  // Mantine takes a change on an unfocused input for autofill
+    fireEvent.change(box, { target: { value: "bob@example.com" } });
+    await waitFor(() => expect(api.calls("GET", "/api/admin/requesters").some((c) => c.url.searchParams.get("q") === "bob@example.com")).toBe(true));
+    expect(await screen.findByRole("option", { name: "bobby · github:bobby", hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "jira:acc-7", hidden: true })).toBeInTheDocument();
+  });
+
+  it("opening another user starts the channels section afresh", async () => {
+    await stubApi({ ...base, "/api/admin/users/2/identities": () => [], "/api/admin/users/4/identities": () => [],
+      "/api/admin/requesters": () => OPTIONS });
+    renderAt("/users/2", <><Link to="/users/4">open legacy</Link>{ROUTES}</>);
+    await pick("bobby · github:bobby");
+    expect(screen.getByRole("combobox", { name: "Add a channel account" })).toHaveValue("bobby · github:bobby");
+    fireEvent.click(screen.getByText("open legacy"));
+    await screen.findByRole("heading", { name: "legacy" });
+    expect(await screen.findByRole("combobox", { name: "Add a channel account" })).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
+  });
+
+  it("a pending invitation has no channels section", async () => {
+    await stubApi(base);
+    show(3);
+    await screen.findByRole("heading", { name: "cy@example.com" });
+    expect(screen.queryByText("Channels")).toBeNull();
   });
 });
