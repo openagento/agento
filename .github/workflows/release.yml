@@ -40,7 +40,7 @@ jobs:
       # The connector flow tests start the toolbox's Node modules, so its dependencies must be installed first.
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "26.15.0"
       - run: cd src/agento/toolbox && npm ci
       - run: uv run ruff check src/ tests/
       # Service containers accept no command override, so set at runtime what
@@ -59,7 +59,7 @@ jobs:
           TEST_MYSQL_PASSWORD: cronagent_root
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "26.15.0"
       # The versioned_artifacts desk tests run against the REAL mount point
       # (`ARTIFACTS_ROOT = /workspace/artifacts`) rather than an injected test root, so
       # that containment is proven on the path production uses. A clean runner has no
@@ -80,7 +80,7 @@ jobs:
       - uses: astral-sh/setup-uv@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "26.15.0"
       # The built panel and kit are gitignored; the wheel ships them (hatch_build.py refuses a wheel without).
       - run: cd frontend && npm ci && npm run build
       - run: uv build --no-sources
