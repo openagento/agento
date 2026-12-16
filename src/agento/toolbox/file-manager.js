@@ -5,6 +5,42 @@ import {
   basename, dirname, extname, isAbsolute, join, relative, sep,
 } from 'node:path';
 
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+function imageResult(body) {
+  if (body.length > MAX_IMAGE_BYTES) return { imageError: 'Image preview exceeds 5 MiB; use localPath' };
+  let mimeType;
+  if (body.length >= 24 && body.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) mimeType = 'image/png';
+  else if (body.length >= 4 && body.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))) mimeType = 'image/jpeg';
+  else if (body.length >= 10 && ['GIF87a', 'GIF89a'].includes(body.toString('ascii', 0, 6))) mimeType = 'image/gif';
+  else if (body.length >= 12 && body.toString('ascii', 0, 4) === 'RIFF' && body.toString('ascii', 8, 12) === 'WEBP') mimeType = 'image/webp';
+  if (!mimeType) return { imageError: 'Image preview unavailable: empty or unrecognized PNG/JPEG/GIF/WebP data' };
+  return { image: { type: 'image', data: body.toString('base64'), mimeType } };
+}
+
+async function readBody(response, limit) {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const body = Buffer.from(await response.arrayBuffer());
+    if (body.length > limit) throw new Error('File too large');
+    return body;
+  }
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, size);
+      size += value.byteLength;
+      if (size > limit) throw new Error('File too large');
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export class ConverterRegistry {
   #converters = new Map();
 
@@ -67,7 +103,7 @@ export class FileManager {
    * (`wx`, never through a planted entry) and converts it in place; `name` and
    * `skipExisting` are refused there.
    */
-  async download(url, filename, { headers, dir, maxSize, name, skipExisting = false, root } = {}) {
+  async download(url, filename, { headers, dir, maxSize, name, skipExisting = false, root, redirect = 'follow', includeImage = false } = {}) {
     const ext = extname(filename).toLowerCase();
     if (!this.#allowedExtensions.has(ext)) {
       return { skipped: true, skipReason: `Extension ${ext} not allowed` };
@@ -91,6 +127,7 @@ export class FileManager {
     let partDir = null;
     let convertedPath = null;
     let conversionError = null;
+    let image = {};
     const convert = async (input) => {
       if (!converter) return null;
       try {
@@ -108,14 +145,22 @@ export class FileManager {
       else await mkdir(dir, { recursive: true });
       if (skipExisting && root) {
         const existing = await existingResult(dir, localPath, notePath, converter);
-        if (existing) return existing;
+        if (existing) {
+          if (!includeImage) return existing;
+          const size = (await lstat(localPath)).size;
+          return { ...existing, ...(size > MAX_IMAGE_BYTES
+            ? { imageError: 'Image preview exceeds 5 MiB; use localPath' }
+            : imageResult(await readFile(localPath))) };
+        }
       }
-      const res = await fetch(url, { headers });
+      const res = await fetch(url, { headers, redirect, signal: AbortSignal.timeout(30_000) });
       if (!res.ok) {
+        await res.body?.cancel();
         this.#log('file_manager', 'ERROR', `Download failed: ${filename} HTTP ${res.status}`);
         return { skipped: true, skipReason: `Download failed: HTTP ${res.status}` };
       }
-      const body = Buffer.from(await res.arrayBuffer());
+      const body = await readBody(res, this.#maxFileSize);
+      if (includeImage) image = imageResult(body);
       if (!root) {
         // `wx`: an entry the run planted at the name fails the write, it is not followed.
         await writeFile(localPath, body, { flag: 'wx' });
@@ -146,7 +191,7 @@ export class FileManager {
       if (partDir) await rm(partDir, { recursive: true, force: true });
     }
 
-    return { localPath, convertedPath, conversionError, skipped: false };
+    return { localPath, convertedPath, conversionError, skipped: false, ...image };
   }
 }
 

@@ -186,7 +186,7 @@ describe('FileManager', () => {
 
     const headers = { Authorization: 'Basic abc123' };
     await fm.download('http://example.com/file.txt', 'file.txt', { dir: tmpDir, headers });
-    expect(fetchSpy).toHaveBeenCalledWith('http://example.com/file.txt', { headers });
+    expect(fetchSpy).toHaveBeenCalledWith('http://example.com/file.txt', expect.objectContaining({ headers }));
   });
 
   it('exposes converterRegistry via getter', () => {

@@ -15,12 +15,12 @@ All external files MUST go through FileManager. Direct `fetch` + `writeFile` in 
 Every file download follows a three-step pipeline:
 
 1. **Validate** -- check filename extension against the allowed list and file size against the configured maximum. Rejected files return `{ skipped: true, skipReason: "..." }`.
-2. **Download** -- fetch the file from the URL and write it to disk.
+2. **Download** -- fetch the file with a 30-second deadline, check actual streamed bytes against the configured maximum, then write it to disk. A stream that exceeds the limit is cancelled before a file is written.
 3. **Convert** -- if a converter is registered for the file extension, run it to produce a text-friendly format (e.g., PDF to Markdown, XLSX to CSV). Conversion failures are non-fatal; the original file remains available.
 
 ### Options
 
-`download(url, filename, { headers, dir, maxSize, name, skipExisting, root })`:
+`download(url, filename, { headers, dir, maxSize, name, skipExisting, root, redirect, includeImage })`:
 
 - `dir` -- the dir the file goes into. Without `root` it is a dir the run can change (its run
   dir): the file gets a generated name (`<base>_<Date.now()>_<8 random hex><ext>`: two files with one name never collide, and a run cannot guess it), is written with `wx` (an entry
@@ -33,6 +33,13 @@ Every file download follows a three-step pipeline:
 - `name` -- the exact file name (one path segment). Needs `root`.
 - `skipExisting` -- return the file that is already there (and its conversion) with no fetch.
   Needs `root`.
+- `redirect` -- the fetch redirect policy; defaults to `follow` for existing callers.
+  A module that uses a content endpoint on its configured host can set `error` to refuse redirects.
+- `includeImage` -- defaults to `false`. When true, also return `image`, an MCP image block
+  for PNG/JPEG/GIF/WebP bytes at most 5 MiB, or `imageError` explaining why no preview is available.
+  The MIME type comes from the file signature, not the filename. This does not fully decode the image.
+  Fresh downloads use their fetched bytes; cache hits read only the tool-owned file under `root`.
+  A preview failure does not remove the downloaded file or change its conversion result.
 
 Under `root` the body is written in a fresh `.part-*` dir in `dir` and converted there. The
 converter's outputs (in the input's dir) are renamed into `dir`, then a `.<name>.converted` note

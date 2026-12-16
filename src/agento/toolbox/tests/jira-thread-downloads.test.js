@@ -25,7 +25,7 @@ function attachment(id, filename) {
 // The issue fetch answers JSON, a content URL its body: one mock for any order.
 function siteFetch(attachments, { key = 'AI-1' } = {}) {
   return vi.fn(async (url) => {
-    const att = attachments.find((a) => a.content === url);
+    const att = attachments.find((a) => url === `https://example.atlassian.net/rest/api/3/attachment/content/${a.id}?redirect=false`);
     if (att) return { ok: true, arrayBuffer: async () => new globalThis.TextEncoder().encode(`body ${att.id}`).buffer };
     if (url.includes('/rest/api/3/attachment/')) {
       const id = url.split('/').pop();
@@ -36,7 +36,7 @@ function siteFetch(attachments, { key = 'AI-1' } = {}) {
 }
 
 function contentFetches(fetchMock) {
-  return fetchMock.mock.calls.filter(([url]) => url.includes('/secure/attachment/'));
+  return fetchMock.mock.calls.filter(([url]) => url.includes('/attachment/content/'));
 }
 
 function fileManager() {
@@ -117,15 +117,13 @@ describe('jira attachments in the thread downloads dir', () => {
 
   it.each([undefined, '', '../1'])('jira_get_attachment refuses a Jira answer with the id %j', async (id) => {
     const atts = [{ ...attachment('22', 'a.txt'), id }];
-    const fetchMock = vi.fn(async (url) => (url.includes('/rest/api/3/attachment/')
-      ? { ok: true, json: async () => atts[0] }
-      : { ok: true, arrayBuffer: async () => new globalThis.TextEncoder().encode('x').buffer }));
+    const fetchMock = siteFetch(atts);
     vi.stubGlobal('fetch', fetchMock);
     const s = makeServer();
     register(s, ctx({ downloadsDir: downloadsRoot() }));
     const res = await s.tools.jira_get_attachment.handler({ issue_key: 'AI-1', attachment_id: '22' });
     expect(res.isError).toBe(true);
-    expect(res.content[0].text).toContain('Jira gave no attachment id');
+    expect(res.content[0].text).toContain('Attachment not found in the requested issue');
     expect(contentFetches(fetchMock)).toHaveLength(0);
   });
 

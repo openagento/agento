@@ -83,3 +83,19 @@ it by the absolute path the tool returns and copies what it wants to change into
 with no thread (`agento run`) saves to its own run dir under a generated name, with no reuse: the run
 can change that dir, so the toolbox never writes a chosen name there. See
 [DECISIONS.md](../../DECISIONS.md) D-THREAD-2.
+
+`jira_get_attachment(issue_key, attachment_id)` checks the issue's current attachment list before
+each read, including a cache hit. An ID from another issue is refused. Both attachment tools get
+content from the configured Jira host at `/rest/api/3/attachment/content/{id}?redirect=false`,
+with redirects refused, instead of using a content URL from attachment metadata.
+
+The on-demand tool keeps its JSON text result (`localPath`, `convertedPath`, `error` and metadata).
+For attachments marked as images, it also returns an MCP image block when the bytes have a PNG,
+JPEG, GIF or WebP signature and are at most 5 MiB. The block's MIME type comes from the bytes.
+A missing preview adds `imageError` to the JSON; the downloaded file remains available by its path.
+Signature checks are not a full image decoder. PDFs, spreadsheets and other allowed files keep
+their download and conversion behavior. `jira_get_issue` still returns paths only.
+
+This is an issue-membership check, not a current-job policy. The tool uses the scoped Jira
+credential's permissions and its existing tool gates. A deployment that restricts reads to the
+triggering issue must keep that authorization boundary when it adopts this tool.
