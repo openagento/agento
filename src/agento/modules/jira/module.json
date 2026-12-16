@@ -14,6 +14,6 @@
     {"type": "mcp", "name": "jira_attach_file", "description": "Upload a file attachment to a Jira issue", "toolset": "jira", "requires": "jira", "labels": ["external-communication", "stub-in-test"]},
     {"type": "mcp", "name": "jira_create_issue", "description": "Create a new Jira issue", "toolset": "jira", "requires": "jira", "labels": ["external-communication", "stub-in-test"]},
     {"type": "mcp", "name": "jira_update_issue", "description": "Update fields on an existing Jira issue", "toolset": "jira", "requires": "jira", "labels": ["external-communication", "stub-in-test"]},
-    {"type": "mcp", "name": "jira_get_attachment", "description": "Download a single Jira attachment by ID on demand (bypasses the jira_get_issue download limit)", "toolset": "jira", "requires": "jira", "labels": ["private-data", "untrusted-content"]}
+    {"type": "mcp", "name": "jira_get_attachment", "description": "Download an attachment from the given issue; return file paths and a supported image preview (bypasses the jira_get_issue download limit)", "toolset": "jira", "requires": "jira", "labels": ["private-data", "untrusted-content"]}
   ]
 }

@@ -173,6 +173,7 @@ describe('jira_get_issue attachment limit', () => {
     const atts = makeAttachments([{ id: 'a0', filename: 'f0.txt', content: 'https://example.atlassian.net/secret-content-url/a0' }]);
     stubIssueFetch(atts);
     const { res } = await callGetIssue(ctx({ moduleConfigs: { jira: { ...JIRA_CFG, attachment_download_limit: 10 } } }));
+    expect(res.isError).toBeUndefined();
     const text = res.content[0].text;
     expect(text).not.toContain('tok');
     expect(text).not.toContain('Basic ');
@@ -210,7 +211,7 @@ describe('jira_get_attachment tool', () => {
   it('D2: downloads the requested attachment to artifacts/jira/<KEY>/ (file exists on disk)', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jira-att-'));
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: '900', filename: 'evidence.txt', mimeType: 'text/plain', size: 11, content: 'https://example.atlassian.net/secure/attachment/900/evidence.txt' }) })
+      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ key: 'AI-1', fields: { attachment: [{ id: '900', filename: 'evidence.txt', mimeType: 'text/plain', size: 11 }] } }) })
       .mockResolvedValueOnce({ ok: true, arrayBuffer: () => Promise.resolve(new globalThis.TextEncoder().encode('hello world').buffer) });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -259,12 +260,13 @@ describe('jira_get_attachment tool', () => {
   it('E1: output contains no token, Basic auth, or content URL', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jira-att-'));
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ id: '901', filename: 'doc.txt', mimeType: 'text/plain', size: 3, content: 'https://example.atlassian.net/secret-content-url/901' }) })
+      .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ key: 'AI-1', fields: { attachment: [{ id: '901', filename: 'doc.txt', mimeType: 'text/plain', size: 3, content: 'https://example.atlassian.net/secret-content-url/901' }] } }) })
       .mockResolvedValueOnce({ ok: true, arrayBuffer: () => Promise.resolve(new globalThis.TextEncoder().encode('abc').buffer) });
     vi.stubGlobal('fetch', fetchMock);
     const s = makeServer();
     register(s, ctx({ isToolEnabled: () => true, artifactsDir: tmp, fileManager: realFileManager() }));
     const res = await s.tools.jira_get_attachment.handler({ issue_key: 'AI-1', attachment_id: '901' });
+    expect(res.isError).toBeUndefined();
     const text = res.content[0].text;
     expect(text).not.toContain('tok');
     expect(text).not.toContain('Basic ');

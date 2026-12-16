@@ -4,6 +4,22 @@ Architectural and technical decisions — *why*, not *what*. For implementation 
 
 ---
 
+## 2026-12-16 — Jira attachment images (D-JIRA-ATTACHMENT-1)
+
+Extend the existing `jira_get_attachment` response with an image block beside its JSON paths.
+The FileManager owns this optional byte-to-block operation: it has the fetched bytes and the
+tool-owned cache, so the module does not reopen a path in a run-writable directory (TBX-4, SEC-5).
+The preview accepts PNG/JPEG/GIF/WebP signatures up to 5 MiB; it is not a full decoder.
+An unavailable preview adds `imageError` and keeps the file path, preserving other file types
+and conversions (CODE-5). Auto-downloads in `jira_get_issue` remain path-only to bound responses.
+
+Check attachment membership on the issue before every on-demand read, even a cache hit.
+Both download paths use the configured Jira content endpoint with `redirect=false` and refuse
+redirects, rather than trusting a URL in attachment metadata. This uses the scoped Jira credential;
+it does not replace a deployment's current-job authorization policy (SEC-7).
+
+---
+
 ## 2026-12-01 — MCP gateway, release 1 (D-MCP-GW-1)
 
 A **connector** is a remote MCP server kept by the toolbox.
