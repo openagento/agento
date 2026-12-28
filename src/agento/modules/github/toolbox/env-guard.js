@@ -7,6 +7,7 @@ export const VIEW_SCOPED_ENV_KEYS = [
   'CONFIG__GITHUB__GITHUB_TOKEN',
   'CONFIG__GITHUB__GITHUB_LOGIN',
   'CONFIG__GITHUB__REPO_ALLOWLIST',
+  'CONFIG__GITHUB__WORKFLOW_ALLOWLIST',
 ];
 
 export function offendingEnvKeys(env = process.env) {

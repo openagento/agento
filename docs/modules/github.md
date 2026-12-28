@@ -33,6 +33,7 @@ arrive with an operator-configured origin allow-list, not a request-body field.
 | `github/github_login` | string | **agent_view only** | The agent account's GitHub login (author/self match) |
 | `github/github_token` | **obscure** | **agent_view only** | Personal access token — encrypted at rest, **toolbox-only** (`access: toolbox_only`, `allowEnv: false`) |
 | `github/repo_allowlist` | string | **agent_view only** | Comma-separated **bare** repo names (`api,web` — never `acme/api`; the owner comes from `github_owner`); **empty ⇒ view skipped** (no scan) |
+| `github/workflow_allowlist` | string | **agent_view only** | Comma-separated workflow file names `github_run_workflow` may start; empty (the default) ⇒ every `workflow_dispatch` workflow, see [CI](#ci-github-actions-each-capability-opt-in) |
 | `github/poll_top` | integer | any | Max **agent-authored** open PRs per repo per poll (clamped 1..100, default 20) |
 
 Onboarding additionally seeds `agent_view/identity/git_author_email` and
@@ -41,7 +42,7 @@ channel writes them once as a convenience and never reads them.
 
 ### Which config is agent_view-only
 
-Three fields — `github_token`, `github_login`, `repo_allowlist` — are declared
+Four fields — `github_token`, `github_login`, `repo_allowlist`, `workflow_allowlist` — are declared
 `showInDefault: false` / `showInWorkspace: false` in `system.json`, so `config:set` **refuses** them at
 DEFAULT and WORKSPACE scope. This is stronger than the Bitbucket module, which states the same rule in
 prose only. Two reasons:
@@ -64,10 +65,11 @@ per-view secrecy requirement.
 - `github_token` declares `"access": "toolbox_only"` and `"allowEnv": false`: Python's `resolve_field`
   never resolves it, and `module:validate` (so `setup:upgrade`) fails while `CONFIG__GITHUB__GITHUB_TOKEN`
   is set;
-- for the two non-secret view-scoped keys (`github_login`, `repo_allowlist`) an **ENV** var still
-  outranks DB config, so the module **refuses to operate** while any of the three keys is set, on all four surfaces — the publisher
+- for the three non-secret view-scoped keys (`github_login`, `repo_allowlist`, `workflow_allowlist`) an
+  **ENV** var still outranks DB config, so the module **refuses to operate** while any of the four keys
+  (with `github_token`) is set, on all four surfaces — the publisher
   (`run_lane` → 0 jobs), the REST handlers (HTTP 503), MCP registration (zero tools registered), and
-  onboarding (`is_complete()` reports incomplete and names the offending key). The same three keys are
+  onboarding (`is_complete()` reports incomplete and names the offending key). The same four keys are
   refused on both sides — Python (`src/env_guard.py`) and Node (`toolbox/env-guard.js`) — and an
   integration test asserts the two key lists cannot drift apart.
 
@@ -84,6 +86,8 @@ Fine-grained PAT, scoped to the watched repositories (REST `2022-11-28`):
 | List/Get PRs, comments, reviews; post comments; submit reviews | **Pull requests: Read and write** |
 | Any repository endpoint | **Metadata: Read-only** (mandatory for all) |
 | Read the head commit (`GET /repos/{o}/{r}/commits/{sha}`, the comments-lane force-push watermark) | **Contents: Read-only** |
+| CI read tools (list runs, get a run, job log) | **Actions: Read-only** |
+| `github_run_workflow`, `github_cancel_workflow_run` | **Actions: Read and write** |
 
 Classic PAT equivalent: `repo` (public repositories only: `public_repo`). `GET /user` returns the
 authenticated user's public fields — including `login` and `id`, the only two this module reads — with
@@ -193,6 +197,57 @@ done
 workspace build; see [identity docs](../config/identity.md)). It is "opt-in" by virtue of that identity
 being configured (no identity ⇒ no push). The GitHub PAT (REST/GraphQL) and the SSH
 key (git) are different credentials.
+
+## CI: GitHub Actions (each capability opt-in)
+
+Five tools for GitHub Actions. Each is **disabled by default** and gated by its own
+`tools/<name>/is_enabled`. The owner comes from config and the repo must be in `repo_allowlist`.
+
+| Tool | Capability | Permission |
+|---|---|---|
+| `github_list_workflow_runs` | recent runs, newest first; optional `branch`, `workflow` (file name), `limit` 1..50 (default 10) | Actions: Read |
+| `github_get_workflow_run` | one run (`run_id`) and its jobs (first 100) | Actions: Read |
+| `github_get_job_log` | the end of one job's log, `tail_bytes` (default 65536, max 262144) | Actions: Read |
+| `github_run_workflow` | dispatch a workflow (`deploy.yml`) on a branch, with `inputs` | Actions: Read and write, Contents: Read |
+| `github_cancel_workflow_run` | cancel a run that the agent account triggered | Actions: Read and write |
+
+Rules the tools apply:
+
+- **Branch names** must be safe git names: `[A-Za-z0-9._/-]`, no `..`, `//`, `@{`, no component that
+  starts with `.` or ends with `.lock`, no leading `-`. The run tool checks that the branch exists first.
+- **`workflow_allowlist`** (comma-separated workflow file names) narrows what the run tool may dispatch.
+  Agent_view scope only, like `repo_allowlist`, and its ENV variable makes the module refuse to operate.
+  Empty (the default) allows every workflow with a `workflow_dispatch` trigger in an allow-listed repo;
+  a value with no names (`","`) or a missing value refuses every run. It is **not** a security boundary:
+  the agent can push a branch that changes a workflow file.
+- **Inputs** are a string map: at most 20 keys, key `^[A-Za-z_][A-Za-z0-9_]*$`, value at most 1024 bytes.
+- **No double run:** the run tool refuses when one of the 50 newest runs on the branch may be the same
+  workflow and is not `completed`, and refuses when it cannot check. It fails closed: a run is skipped
+  only when its branch, its workflow file (another `.github/workflows/<file>` path) or its `completed`
+  status is proven. A missing, null, empty or unknown value blocks the start, and an answer with an
+  entry that is not a run object refuses it.
+- **Dispatch** sends `return_run_details: true`: a `200` gives `workflow_run_id` and `html_url`; a `204`
+  (no body) means started with no id, and the tool says to list the runs. A `422` means the workflow has
+  no `workflow_dispatch` trigger on that branch, or the inputs do not match.
+- **Cancel own runs only:** the run's `triggering_actor.login` must equal `github_login` (case ignored).
+- **Log tail:** the API answers 302 to a signed URL that expires after 1 minute. The tool follows it once,
+  without the token, only to an `https` host under `.blob.core.windows.net` or
+  `.actions.githubusercontent.com` (any other host is refused), sends `Range: bytes=-N`, and returns at most
+  N bytes of log, starting with `[last N bytes]` when it is cut. A server that ignores `Range` sends the
+  whole log: the tool keeps only the last N bytes in memory, and the 30 s limit bounds the download time.
+- A 403 names the missing permission with GitHub's own message, or says the rate limit is reached.
+- Retries follow the auth layer: a rate-limited answer is retried for any method (GitHub did not
+  process it); a 5xx is retried only for a GET, so a dispatch or a cancel is never sent twice after a
+  server error.
+
+Verified (2026-12-28): the dispatch `200` schema (`workflow_run_id`, `run_url`, `html_url`) and the 302
+log redirect (GitHub REST docs; the `return_run_details` flag from the 2026-02-19 changelog); Node 22
+`fetch` manual redirect and Range (local `node:http` check in `node:22-slim`). **Not yet verified live**
+(no GitHub token in the dev stack): the log redirect hosts (the docs name none) and the branch lookup
+for a name with `/`.
+
+The tools run the branch's own workflow on the CI runner, with the runner's secrets. That risk is
+accepted: see DECISIONS.md D-CI-1.
 
 ## Differences from the Bitbucket channel
 

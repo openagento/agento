@@ -7,9 +7,11 @@ from pathlib import Path
 from agento.framework.bootstrap import CORE_MODULES_DIR
 from agento.framework.tool_catalog import RISK_KEYS, STUB_IN_TEST
 
-# The tools whose `tools/<name>/sensitive` default was "1" before labels existed.
+# The tools whose `tools/<name>/sensitive` default is "1": those from before labels existed, plus the
+# CI run/stop tools (D-CI-1).
 OLD_SENSITIVE = frozenset({
     "bitbucket_add_comment", "bitbucket_resolve_comment", "bitbucket_set_review", "bitbucket_create_pr",
+    "bitbucket_run_pipeline", "bitbucket_stop_pipeline", "github_run_workflow", "github_cancel_workflow_run",
     "email_send", "browser_evaluate", "browser_run_code", "browser_click", "browser_type",
     "browser_fill_form", "browser_select_option", "browser_press_key", "browser_drag",
     "browser_file_upload", "browser_handle_dialog",
@@ -34,7 +36,7 @@ def _labels() -> dict[str, set[str]]:
 
 
 def test_builtin_stub_in_test_equals_old_sensitive_set():
-    assert len(OLD_SENSITIVE) == 33
+    assert len(OLD_SENSITIVE) == 37
     assert {name for name, labels in _labels().items() if STUB_IN_TEST in labels} == OLD_SENSITIVE
 
 

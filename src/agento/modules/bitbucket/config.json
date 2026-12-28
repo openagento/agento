@@ -1,6 +1,7 @@
 {
   "enabled": false,
   "repo_allowlist": "",
+  "pipeline_allowlist": "",
   "poll_top": 20,
   "tools/bitbucket_add_comment/sensitive": "1",
   "tools/bitbucket_resolve_comment/sensitive": "1",
@@ -9,5 +10,10 @@
   "tools/bitbucket_get_pr/sensitive": "0",
   "tools/bitbucket_get_pr_diff/sensitive": "0",
   "tools/bitbucket_get_pr_comments/sensitive": "0",
-  "tools/bitbucket_get_pr_activity/sensitive": "0"
+  "tools/bitbucket_get_pr_activity/sensitive": "0",
+  "tools/bitbucket_list_pipelines/sensitive": "0",
+  "tools/bitbucket_get_pipeline/sensitive": "0",
+  "tools/bitbucket_get_pipeline_log/sensitive": "0",
+  "tools/bitbucket_run_pipeline/sensitive": "1",
+  "tools/bitbucket_stop_pipeline/sensitive": "1"
 }

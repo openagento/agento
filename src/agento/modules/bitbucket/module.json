@@ -12,6 +12,11 @@
     {"type": "mcp", "name": "bitbucket_add_comment", "description": "Reply to a PR (general or inline file:line)", "toolset": "bitbucket", "labels": ["external-communication", "stub-in-test"], "availability": "conditional"},
     {"type": "mcp", "name": "bitbucket_resolve_comment", "description": "Resolve a PR comment thread", "toolset": "bitbucket", "labels": ["stub-in-test"], "availability": "conditional"},
     {"type": "mcp", "name": "bitbucket_set_review", "description": "Set the review decision (approve / request changes / none)", "toolset": "bitbucket", "labels": ["external-communication", "stub-in-test"], "availability": "conditional"},
-    {"type": "mcp", "name": "bitbucket_create_pr", "description": "Open a new pull request (allow-list gated)", "toolset": "bitbucket", "labels": ["external-communication", "stub-in-test"], "availability": "conditional"}
+    {"type": "mcp", "name": "bitbucket_create_pr", "description": "Open a new pull request (allow-list gated)", "toolset": "bitbucket", "labels": ["external-communication", "stub-in-test"], "availability": "conditional"},
+    {"type": "mcp", "name": "bitbucket_list_pipelines", "description": "List recent pipeline runs of a repository", "toolset": "bitbucket", "labels": ["private-data", "untrusted-content"], "availability": "conditional"},
+    {"type": "mcp", "name": "bitbucket_get_pipeline", "description": "Read one pipeline run with its steps", "toolset": "bitbucket", "labels": ["private-data", "untrusted-content"], "availability": "conditional"},
+    {"type": "mcp", "name": "bitbucket_get_pipeline_log", "description": "Read the end of a pipeline step's log", "toolset": "bitbucket", "labels": ["private-data", "untrusted-content"], "availability": "conditional"},
+    {"type": "mcp", "name": "bitbucket_run_pipeline", "description": "Start a custom pipeline on a branch (allow-list gated)", "toolset": "bitbucket", "labels": ["external-communication", "stub-in-test"], "availability": "conditional"},
+    {"type": "mcp", "name": "bitbucket_stop_pipeline", "description": "Stop a pipeline run this agent started", "toolset": "bitbucket", "labels": ["external-communication", "stub-in-test"], "availability": "conditional"}
   ]
 }

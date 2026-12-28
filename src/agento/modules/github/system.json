@@ -27,5 +27,13 @@
     "showInWorkspace": false,
     "showInAgentView": true
   },
+  "workflow_allowlist": {
+    "type": "string",
+    "label": "Workflow files the run tool may dispatch, e.g. deploy.yml (comma-separated; empty allows all)",
+    "description": "Agent_view scope only — see github_login. Narrows which workflow files the run tool may dispatch. Empty allows every workflow with a workflow_dispatch trigger in an allow-listed repo. Not a security boundary: the agent can push a branch that changes a workflow file.",
+    "showInDefault": false,
+    "showInWorkspace": false,
+    "showInAgentView": true
+  },
   "poll_top": {"type": "integer", "label": "Max open agent-authored PRs handled per repo per poll (<=100)"}
 }

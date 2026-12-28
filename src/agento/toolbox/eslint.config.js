@@ -22,6 +22,9 @@ export default [
         AbortController: "readonly",
         Response: "readonly",
         Request: "readonly",
+        Headers: "readonly",
+        ReadableStream: "readonly",
+        TextEncoder: "readonly",
       },
     },
     rules: {

@@ -1,8 +1,105 @@
 import { z } from 'zod';
-import { createGitHubAuth } from './github-auth.js';
+import { createGitHubAuth, linkNext } from './github-auth.js';
 import { REVIEW_THREADS_QUERY, collectPages, parseRepoAllowlist } from './api-handlers.js';
 // bitbucket.js has no equivalent import — the guard is GitHub-specific and deliberately explicit.
 import { offendingEnvKeys } from './env-guard.js';
+
+// Copied per module on purpose: the modules share no code (D-CI-1).
+const BRANCH_CHARS = /^[A-Za-z0-9._/-]{1,255}$/;
+const PARAM_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MAX_PARAMS = 20;
+const MAX_PARAM_VALUE_BYTES = 1024;
+const DEFAULT_TAIL_BYTES = 65536;
+const MAX_TAIL_BYTES = 262144;
+const LOG_TIMEOUT_MS = 30000;
+
+export function validateBranch(name) {
+  const b = String(name);
+  const badPart = b.split('/').some((part) => part === '' || part.startsWith('.') || part.endsWith('.lock'));
+  const unsafe = !BRANCH_CHARS.test(b) || b.startsWith('-') || b.endsWith('.') || badPart
+    || b.includes('..') || b.includes('@{');
+  return unsafe ? `branch "${b}" is not a safe branch name` : null;
+}
+
+export function checkParams(params, label) {
+  const entries = Object.entries(params || {});
+  if (entries.length > MAX_PARAMS) return `${label}: at most ${MAX_PARAMS} keys`;
+  for (const [key, value] of entries) {
+    if (!PARAM_KEY.test(key)) return `${label}: key "${key}" must match ${PARAM_KEY}`;
+    if (Buffer.byteLength(String(value), 'utf8') > MAX_PARAM_VALUE_BYTES) {
+      return `${label}: value of "${key}" is over ${MAX_PARAM_VALUE_BYTES} bytes`;
+    }
+  }
+  return null;
+}
+
+// Decided on the RAW value: only an explicitly empty string means "every workflow" (D-CI-1, SEC-9).
+export function workflowAllowed(raw, name, field) {
+  if (typeof raw !== 'string') return `${field} is not configured`;
+  if (raw.trim() === '') return null;
+  const names = parseRepoAllowlist(raw);
+  if (names.length === 0) return `${field} is malformed`;
+  return names.includes(name) ? null : `"${name}" is not in ${field}`;
+}
+
+const discard = (res) => res.body?.cancel().catch(() => {});
+
+// V8 quotes the start of the input in a JSON SyntaxError; the answer's text must not reach a log or the agent (SEC-6).
+const failureReason = (e) => (e instanceof SyntaxError ? 'the answer is not valid JSON' : e.message);
+
+export function deadline(ms) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('log read timed out')), ms);
+  return { signal: controller.signal, done: () => clearTimeout(timer) };
+}
+
+function contentRangeStart(res) {
+  const m = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(res.headers?.get?.('content-range') || '');
+  if (!m) return null;
+  if (m[3] !== '*' && Number(m[2]) !== Number(m[3]) - 1) throw new Error("log answer is not the log's end");
+  return Number(m[1]);
+}
+
+export async function readTail(res, maxBytes, signal) {
+  let start;
+  try {
+    start = res.status === 206 ? contentRangeStart(res) : 0;
+  } catch (e) {
+    await discard(res);
+    throw e;
+  }
+  if (!res.body) return { text: '', truncated: start !== 0 };
+  const reader = res.body.getReader();
+  const cancel = () => reader.cancel().catch(() => {});
+  signal?.addEventListener('abort', cancel, { once: true });
+  // A ring of maxBytes: each byte is copied once, whatever size the server sends, and the tail is rebuilt once.
+  const ring = Buffer.alloc(maxBytes);
+  let pos = 0;
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const piece = value.length > maxBytes ? value.subarray(value.length - maxBytes) : value;
+      const first = Math.min(piece.length, maxBytes - pos);
+      ring.set(piece.subarray(0, first), pos);
+      ring.set(piece.subarray(first), 0);
+      pos = (pos + piece.length) % maxBytes;
+      total += value.length;
+    }
+  } catch (e) {
+    cancel();
+    throw e;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
+  if (signal?.aborted) throw signal.reason;
+  const cut = total > maxBytes;
+  const buf = cut ? Buffer.concat([ring.subarray(pos), ring.subarray(0, pos)]) : ring.subarray(0, total);
+  const truncated = cut || start === null || start > 0;
+  const text = buf.toString('utf8');
+  return { text: truncated ? `[last ${buf.length} bytes]\n${text}` : text, truncated };
+}
 
 // The agent's PR write surface — every tool opt-in (isToolEnabled) AND bounded to the SESSION-resolved
 // scoped config the toolbox hands every module (ctx.moduleConfigs.github): token + owner +
@@ -37,7 +134,7 @@ export function register(server, { log, moduleConfigs, isToolEnabled, githubAuth
 
   // The FORMAT rule belongs in the argument's own description, not only in the tool's prose. "The owner
   // is fixed by configuration" states a policy; a model that has used `gh` still writes "owner/repo"
-  // because nothing told it the format. One shared schema keeps the eight tools from drifting apart.
+  // because nothing told it the format. One shared schema keeps every tool from drifting apart.
   const repoArgSchema = z.string().min(1).describe(
     'Bare repository name WITHOUT the owner prefix, e.g. "agento" not "openagento/agento". '
     + 'The owner comes from configuration.',
@@ -106,7 +203,7 @@ export function register(server, { log, moduleConfigs, isToolEnabled, githubAuth
     try {
       pr = await getJson(toolName, ['repos', owner, repo, 'pulls', prNumber]);
     } catch (e) {
-      return { error: err(toolName, `could not load PR ${prNumber}: ${e.message}`) };
+      return { error: err(toolName, `could not load PR ${prNumber}: ${failureReason(e)}`) };
     }
     if (pr.state !== 'open') return { error: err(toolName, `PR ${prNumber} is not open (state=${pr.state})`) };
     return { pr };
@@ -150,7 +247,7 @@ export function register(server, { log, moduleConfigs, isToolEnabled, githubAuth
           log('github_get_pr', 'OK', `${owner}/${repo}#${prNumber}`);
           return ok(JSON.stringify(pr, null, 2));
         } catch (e) {
-          return err('github_get_pr', `read failed: ${e.message}`);
+          return err('github_get_pr', `read failed: ${failureReason(e)}`);
         }
       },
     );
@@ -184,7 +281,7 @@ export function register(server, { log, moduleConfigs, isToolEnabled, githubAuth
           log('github_get_pr_diff', 'OK', `${owner}/${repo}#${prNumber}`);
           return ok(diff);
         } catch (e) {
-          return err('github_get_pr_diff', `read failed: ${e.message}`);
+          return err('github_get_pr_diff', `read failed: ${failureReason(e)}`);
         }
       },
     );
@@ -216,7 +313,7 @@ export function register(server, { log, moduleConfigs, isToolEnabled, githubAuth
           log('github_get_pr_comments', 'OK', `${owner}/${repo}#${prNumber} n=${comments.length}`);
           return ok(JSON.stringify({ comments, truncated }, null, 2));
         } catch (e) {
-          return err('github_get_pr_comments', `read failed: ${e.message}`);
+          return err('github_get_pr_comments', `read failed: ${failureReason(e)}`);
         }
       },
     );
@@ -240,7 +337,7 @@ export function register(server, { log, moduleConfigs, isToolEnabled, githubAuth
           log('github_get_pr_reviews', 'OK', `${owner}/${repo}#${prNumber} n=${items.length}`);
           return ok(JSON.stringify({ reviews: items, truncated }, null, 2));
         } catch (e) {
-          return err('github_get_pr_reviews', `read failed: ${e.message}`);
+          return err('github_get_pr_reviews', `read failed: ${failureReason(e)}`);
         }
       },
     );
@@ -287,7 +384,7 @@ export function register(server, { log, moduleConfigs, isToolEnabled, githubAuth
           log('github_add_comment', 'OK', `${owner}/${repo}#${prNumber}`);
           return ok('Comment posted.');
         } catch (e) {
-          return err('github_add_comment', `post failed: ${e.message}`);
+          return err('github_add_comment', `post failed: ${failureReason(e)}`);
         }
       },
     );
@@ -310,7 +407,7 @@ export function register(server, { log, moduleConfigs, isToolEnabled, githubAuth
             owner, name: repo, number: Number(prNumber),
           });
         } catch (e) {
-          return err('github_resolve_thread', `thread lookup failed: ${e.message}`);
+          return err('github_resolve_thread', `thread lookup failed: ${failureReason(e)}`);
         }
         const threadsPage = data?.repository?.pullRequest?.reviewThreads;
         const nodes = threadsPage?.nodes || [];
@@ -339,7 +436,7 @@ export function register(server, { log, moduleConfigs, isToolEnabled, githubAuth
           log('github_resolve_thread', 'OK', `${owner}/${repo}#${prNumber} c=${wanted}`);
           return ok('Review thread resolved.');
         } catch (e) {
-          return err('github_resolve_thread', `resolve failed: ${e.message}`);
+          return err('github_resolve_thread', `resolve failed: ${failureReason(e)}`);
         }
       },
     );
@@ -390,7 +487,7 @@ export function register(server, { log, moduleConfigs, isToolEnabled, githubAuth
           log('github_set_review', 'OK', `${owner}/${repo}#${prNumber} ${decision}`);
           return ok(`Review submitted: ${decision}.`);
         } catch (e) {
-          return err('github_set_review', `set_review failed: ${e.message}`);
+          return err('github_set_review', `set_review failed: ${failureReason(e)}`);
         }
       },
     );
@@ -438,7 +535,276 @@ export function register(server, { log, moduleConfigs, isToolEnabled, githubAuth
           log('github_create_pr', 'OK', `${owner}/${repo} #${created.number}`);
           return ok(`PR created: #${created.number} ${created.html_url || ''}`.trim());
         } catch (e) {
-          return err('github_create_pr', `create failed: ${e.message}`);
+          return err('github_create_pr', `create failed: ${failureReason(e)}`);
+        }
+      },
+    );
+  }
+
+  // --- CI (GitHub Actions) ------------------------------------------------------------------------
+  const runIdArg = z.number().int().positive();
+  const branchArgSchema = z.string().min(1).max(255).describe('Branch name, e.g. "feature/ci-fix"');
+  const workflowArgSchema = z.string().regex(/^[A-Za-z0-9._-]{1,100}\.ya?ml$/)
+    .describe('Workflow file name in .github/workflows, e.g. "deploy.yml"');
+  const actionsSeg = (repo) => ['repos', owner, repo, 'actions'];
+  const READ_PERMISSION = 'the fine-grained token permission "Actions: Read"';
+  const WRITE_PERMISSION = 'the fine-grained token permission "Actions: Read and write"';
+
+  async function httpFailure(r, permission) {
+    if (r.status === 403 && auth.isRateLimited(r)) {
+      await discard(r);
+      return new Error('GitHub rate limit reached — try again later');
+    }
+    const failure = await auth.describeError(r);
+    return r.status === 403 ? new Error(`${failure.message} — the token needs ${permission}`) : failure;
+  }
+
+  const hasNextPage = (r) => linkNext(r.headers?.get?.('link'));
+  const isRunOf = (w, { branch, workflow }) => (branch === undefined || w.head_branch === branch)
+    && (workflow === undefined || w.path === `.github/workflows/${workflow}`);
+  const isOtherBranch = (ref, branch) => typeof ref === 'string' && ref !== '' && ref !== branch;
+  const isOtherWorkflow = (w, workflow) => typeof w.path === 'string'
+    && /^\.github\/workflows\/[^/]+$/.test(w.path) && w.path !== `.github/workflows/${workflow}`;
+  const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+  const mayBeDuplicate = (w, branch, workflow) => !isOtherBranch(w.head_branch, branch)
+    && !isOtherWorkflow(w, workflow) && w.status !== 'completed';
+
+  function runView(r) {
+    return {
+      id: r.id,
+      run_number: r.run_number,
+      name: r.name ?? null,
+      workflow_path: r.path ?? null,
+      status: r.status ?? null,
+      conclusion: r.conclusion ?? null,
+      branch: r.head_branch ?? null,
+      head_sha: r.head_sha ?? null,
+      event: r.event ?? null,
+      triggering_actor: r.triggering_actor?.login ?? null,
+      created_at: r.created_at ?? null,
+      updated_at: r.updated_at ?? null,
+      html_url: r.html_url ?? null,
+    };
+  }
+
+  if (enabled('github_list_workflow_runs')) {
+    server.tool(
+      'github_list_workflow_runs',
+      'List recent GitHub Actions runs of a repository, newest first. Optional branch and workflow filters.',
+      {
+        repo: repoArgSchema,
+        branch: branchArgSchema.optional(),
+        workflow: workflowArgSchema.optional(),
+        limit: z.number().int().min(1).max(50).optional(),
+      },
+      async ({ repo: repoArg, branch, workflow, limit = 10 }) => {
+        const toolName = 'github_list_workflow_runs';
+        const target = resolveTarget(toolName, repoArg);
+        if (target.error) return target.error;
+        const repo = target.repo;
+        if (branch !== undefined) {
+          const bad = validateBranch(branch);
+          if (bad) return err(toolName, bad);
+        }
+        const seg = workflow ? [...actionsSeg(repo), 'workflows', workflow, 'runs'] : [...actionsSeg(repo), 'runs'];
+        try {
+          const r = await auth.ghFetch(seg, { query: { branch, per_page: limit } });
+          if (!r.ok) throw await httpFailure(r, READ_PERMISSION);
+          const data = await r.json();
+          const values = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+          const runs = values.filter((w) => isRunOf(w, { branch, workflow })).map(runView);
+          log(toolName, 'OK', `${owner}/${repo} n=${runs.length}`);
+          return ok(JSON.stringify({ runs, more: hasNextPage(r) }, null, 2));
+        } catch (e) {
+          return err(toolName, `read failed: ${failureReason(e)}`);
+        }
+      },
+    );
+  }
+
+  if (enabled('github_get_workflow_run')) {
+    server.tool(
+      'github_get_workflow_run',
+      'Read one GitHub Actions run: status, conclusion and its jobs (id, name, status, conclusion, times).',
+      { repo: repoArgSchema, run_id: runIdArg },
+      async ({ repo: repoArg, run_id: runId }) => {
+        const toolName = 'github_get_workflow_run';
+        const target = resolveTarget(toolName, repoArg);
+        if (target.error) return target.error;
+        const repo = target.repo;
+        const seg = [...actionsSeg(repo), 'runs', runId];
+        try {
+          const r = await auth.ghFetch(seg);
+          if (!r.ok) throw await httpFailure(r, READ_PERMISSION);
+          const run = await r.json();
+          const j = await auth.ghFetch([...seg, 'jobs'], { query: { per_page: 100 } });
+          if (!j.ok) throw await httpFailure(j, READ_PERMISSION);
+          const jobData = await j.json();
+          const values = Array.isArray(jobData.jobs) ? jobData.jobs : [];
+          const jobs = values.map((job) => ({
+            id: job.id,
+            name: job.name ?? null,
+            status: job.status ?? null,
+            conclusion: job.conclusion ?? null,
+            started_at: job.started_at ?? null,
+            completed_at: job.completed_at ?? null,
+          }));
+          log(toolName, 'OK', `${owner}/${repo} run ${runId}`);
+          return ok(JSON.stringify({ ...runView(run), jobs, jobs_truncated: hasNextPage(j) }, null, 2));
+        } catch (e) {
+          return err(toolName, `read failed: ${failureReason(e)}`);
+        }
+      },
+    );
+  }
+
+  if (enabled('github_get_job_log')) {
+    server.tool(
+      'github_get_job_log',
+      `Read the end of one job's log (default the last ${DEFAULT_TAIL_BYTES} bytes, at most ${MAX_TAIL_BYTES}).`,
+      { repo: repoArgSchema, job_id: runIdArg, tail_bytes: z.number().int().min(1).max(MAX_TAIL_BYTES).optional() },
+      async ({ repo: repoArg, job_id: jobId, tail_bytes: tail = DEFAULT_TAIL_BYTES }) => {
+        const toolName = 'github_get_job_log';
+        const target = resolveTarget(toolName, repoArg);
+        if (target.error) return target.error;
+        const repo = target.repo;
+        const timer = deadline(LOG_TIMEOUT_MS);
+        const range = `bytes=-${tail}`;
+        try {
+          let r = await auth.ghFetch([...actionsSeg(repo), 'jobs', jobId, 'logs'], {
+            headers: { Range: range }, redirect: 'manual', signal: timer.signal,
+          });
+          if (r.status >= 300 && r.status < 400) {
+            const location = r.headers?.get?.('location');
+            await discard(r);
+            r = await auth.fetchLogRedirect(location, { headers: { Range: range }, signal: timer.signal });
+            if (!r.ok && r.status !== 416) {
+              await discard(r);
+              throw new Error(`log download HTTP ${r.status}`);
+            }
+          }
+          if (r.status === 416) {
+            await discard(r);
+            return ok('');
+          }
+          if (!r.ok) throw await httpFailure(r, READ_PERMISSION);
+          const { text } = await readTail(r, tail, timer.signal);
+          log(toolName, 'OK', `${owner}/${repo} job ${jobId}`);
+          return ok(text);
+        } catch (e) {
+          return err(toolName, timer.signal.aborted ? 'log read timed out' : `read failed: ${failureReason(e)}`);
+        } finally {
+          timer.done();
+        }
+      },
+    );
+  }
+
+  if (enabled('github_run_workflow')) {
+    server.tool(
+      'github_run_workflow',
+      [
+        'Start a GitHub Actions workflow on a branch (workflow_dispatch). The branch\'s own workflow file runs.',
+        'Refused when the same workflow already runs on that branch.',
+      ].join('\n'),
+      {
+        repo: repoArgSchema,
+        branch: branchArgSchema,
+        workflow: workflowArgSchema,
+        inputs: z.record(z.string(), z.string()).optional().describe('workflow_dispatch inputs, name → value'),
+      },
+      async ({ repo: repoArg, branch, workflow, inputs }) => {
+        const toolName = 'github_run_workflow';
+        const target = resolveTarget(toolName, repoArg);
+        if (target.error) return target.error;
+        const repo = target.repo;
+        const refusal = validateBranch(branch)
+          || workflowAllowed(cfg.workflow_allowlist, workflow, 'workflow_allowlist')
+          || checkParams(inputs, 'inputs');
+        if (refusal) return err(toolName, refusal);
+
+        try {
+          const exists = await auth.ghFetch(['repos', owner, repo, 'branches', ...branch.split('/')]);
+          if (exists.status === 404) {
+            await discard(exists);
+            return err(toolName, `branch "${branch}" not found`);
+          }
+          if (!exists.ok) throw await httpFailure(exists, 'the fine-grained token permission "Contents: Read"');
+          await discard(exists);
+        } catch (e) {
+          return err(toolName, `could not check the branch: ${failureReason(e)}`);
+        }
+
+        let active;
+        try {
+          const r = await auth.ghFetch([...actionsSeg(repo), 'workflows', workflow, 'runs'], {
+            query: { branch, per_page: 50 },
+          });
+          if (!r.ok) throw await httpFailure(r, READ_PERMISSION);
+          const data = await r.json();
+          if (!Array.isArray(data?.workflow_runs) || !data.workflow_runs.every(isRecord)) {
+            throw new Error('unexpected answer');
+          }
+          active = data.workflow_runs.find((w) => mayBeDuplicate(w, branch, workflow));
+        } catch (e) {
+          return err(toolName, `could not check for a running workflow: ${failureReason(e)}`);
+        }
+        if (active) {
+          return err(toolName, `workflow "${workflow}" already runs on "${branch}" (run ${active.id}) — cancel it or wait`);
+        }
+
+        try {
+          const body = { ref: branch, inputs: inputs || {}, return_run_details: true };
+          const r = await auth.ghFetch([...actionsSeg(repo), 'workflows', workflow, 'dispatches'], { method: 'POST', body });
+          if (r.status === 422) {
+            const failure = await auth.describeError(r);
+            return err(toolName, `"${workflow}" cannot be started: it needs a workflow_dispatch trigger on "${branch}", and inputs must match its declared inputs (${failure.message})`);
+          }
+          if (!r.ok) throw await httpFailure(r, WRITE_PERMISSION);
+          // Without return_run_details support GitHub answers 204 with no body (GitHub changelog 2026-02-19).
+          const created = r.status === 204 ? {} : await r.json().catch(() => ({}));
+          log(toolName, 'OK', `${owner}/${repo} ${workflow}@${branch} run ${created.workflow_run_id ?? '?'}`);
+          return ok(created.workflow_run_id
+            ? `Workflow started: run ${created.workflow_run_id} ${created.html_url || ''}`.trim()
+            : `Workflow started on "${branch}". GitHub gave no run id — list the runs to find it.`);
+        } catch (e) {
+          return err(toolName, `run failed: ${failureReason(e)}`);
+        }
+      },
+    );
+  }
+
+  if (enabled('github_cancel_workflow_run')) {
+    server.tool(
+      'github_cancel_workflow_run',
+      'Cancel a GitHub Actions run that this agent started (triggering actor = the configured agent account).',
+      { repo: repoArgSchema, run_id: runIdArg },
+      async ({ repo: repoArg, run_id: runId }) => {
+        const toolName = 'github_cancel_workflow_run';
+        const target = resolveTarget(toolName, repoArg);
+        if (target.error) return target.error;
+        const repo = target.repo;
+        const agentLogin = String(cfg.github_login || '').trim().toLowerCase();
+        if (!agentLogin) return err(toolName, 'github_login is not configured');
+        const seg = [...actionsSeg(repo), 'runs', runId];
+        let run;
+        try {
+          const r = await auth.ghFetch(seg);
+          if (!r.ok) throw await httpFailure(r, READ_PERMISSION);
+          run = await r.json();
+        } catch (e) {
+          return err(toolName, `could not load the run: ${failureReason(e)}`);
+        }
+        const actor = String(run?.triggering_actor?.login || '').toLowerCase();
+        if (!actor || actor !== agentLogin) return err(toolName, `run ${runId} was not started by this agent`);
+        try {
+          const r = await auth.ghFetch([...seg, 'cancel'], { method: 'POST' });
+          if (!r.ok) throw await httpFailure(r, WRITE_PERMISSION);
+          await discard(r);
+          log(toolName, 'OK', `${owner}/${repo} run ${runId}`);
+          return ok(`Run ${runId} cancelling.`);
+        } catch (e) {
+          return err(toolName, `cancel failed: ${failureReason(e)}`);
         }
       },
     );

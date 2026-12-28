@@ -414,6 +414,17 @@ limits. Still open:
 - Remove `user:create` with a plain name (it warns today).
 - A self-service mapping by the user (today an admin maps).
 
+### ⚪ Harden CI runners (D-CI-1)
+
+The CI tools accept that the agent runs code on CI runners (DECISIONS.md D-CI-1). To close channels 5
+and (host files) 3 of that entry:
+
+- Block egress from the self-hosted CI runner, except the hosts a build needs.
+- No secrets on the runner host: the runner reads them per step from the vendor, never from files.
+- Isolate each step (a fresh container or VM per run).
+- Verify live the log redirect hosts and the slash-branch lookup of both CI modules (unverified on
+  2026-12-28, see docs/modules/bitbucket.md and github.md).
+
 ### ✅ Toolbox-managed MCP gateway (release 1: remote servers)
 
 Shipped: the `mcp_gateway` module (connectors, [docs/modules/mcp_gateway.md](docs/modules/mcp_gateway.md)).

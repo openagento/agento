@@ -4,6 +4,41 @@ Architectural and technical decisions — *why*, not *what*. For implementation 
 
 ---
 
+## 2026-12-28 — CI pipeline tools (D-CI-1)
+
+Owner approval: owner, 2026-12-28 (grilling that locked `.claude/plans/ci-pipeline-tools.md`, and the
+task to implement it). Five tools per module: Bitbucket Pipelines in `bitbucket`, GitHub Actions in
+`github`. The modules stay separate (no shared code).
+
+- **Gates.** Each tool is off until its own `is_enabled`. Workspace / owner from config, repo in
+  `repo_allowlist`. Branch names checked, and the run tool checks the branch exists. Run starts only a
+  custom pipeline / a `workflow_dispatch` workflow, refuses a double run, and refuses when it cannot
+  check. Stop / cancel only a run whose creator / triggering actor is the configured agent account.
+  Log reads are bounded (`tail_bytes`, 30 s) and follow a redirect once, without the token, to fixed
+  vendor hosts only. A start or stop (POST) is retried only on a rate-limit answer (not processed),
+  never on a 5xx.
+- **SEC-9 exception.** An empty `bitbucket/pipeline_allowlist` / `github/workflow_allowlist` allows
+  every pipeline / workflow of an allow-listed repo (the gate is the tool's own `is_enabled`). A missing
+  value, or a value with no names, refuses every run. The list is not a security boundary: the agent
+  can push a branch that changes the CI file.
+- **Accepted residual channels (SEC-1)**, each with its own end condition:
+  1. Code execution on a CI runner (hosted, and the self-hosted CI runner) through a push. It exists
+     before this change. Ends when the agent loses push rights on the repo.
+  2. The same through the run tool. Ends when `bitbucket_run_pipeline` / `github_run_workflow` is off
+     for the view.
+  3. Secrets the runner gives a step (repository / workspace variables, deploy keys, files on the
+     self-hosted runner host) are readable by that step's code. New exposure ends when 1 and 2 are
+     closed, or, for host files, with "no secrets on the host" (ROADMAP "Harden CI runners"). An
+     exposed secret stays exposed until it is rotated.
+  4. A secret printed into a step log reaches the agent through the log tool. Ends when the log tool is
+     off for the view. The log stays at the vendor until its retention ends or the run is deleted.
+  5. A step sends data over the runner's network. Ends when egress is blocked (ROADMAP "Harden CI
+     runners").
+- **Main is protected on the repo side** (CODEOWNERS, branch restrictions), not in agento: no
+  protected-paths list, no git hook.
+
+---
+
 ## 2026-12-01 — MCP gateway, release 1 (D-MCP-GW-1)
 
 A **connector** is a remote MCP server kept by the toolbox.

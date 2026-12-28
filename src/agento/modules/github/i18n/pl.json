@@ -8,5 +8,7 @@
   "config.github_token.description": "Tylko zakres agent_view. bootstrap() rozwiązuje ukrytą konfigurację zakresu DEFAULT w procesie cron i odszyfrowałby tam token.",
   "config.repo_allowlist.label": "Nazwy obserwowanych repozytoriów, same — bez prefiksu owner/ (oddzielone przecinkami; puste blokuje wszystkie)",
   "config.repo_allowlist.description": "Tylko zakres agent_view — zobacz github_login. Tylko nazwy, np. „agento,agento-docs”: właściciel pochodzi z github_owner, więc wpis „owner/repo” nie pasuje do niczego.",
+  "config.workflow_allowlist.label": "Pliki workflow, które narzędzie uruchamiania może uruchomić, np. deploy.yml (oddzielone przecinkami; puste pozwala na wszystkie)",
+  "config.workflow_allowlist.description": "Tylko zakres agent_view — zobacz github_login. Zawęża, które pliki workflow może uruchomić narzędzie uruchamiania. Puste pozwala na każdy workflow z wyzwalaczem workflow_dispatch w repozytorium z listy dozwolonych. To nie jest granica bezpieczeństwa: agent może wypchnąć gałąź, która zmienia plik workflow.",
   "config.poll_top.label": "Maks. liczba otwartych PR autorstwa agenta obsługiwanych na repozytorium w jednym odpytaniu (<=100)"
 }

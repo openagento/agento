@@ -2,14 +2,41 @@
 // is an Atlassian API token (app passwords are being removed). Config comes from the resolved, already-
 // decrypted scoped module config object — the token lives ONLY in the toolbox, never in the publisher.
 
+import { isIP } from 'node:net';
+
 const BITBUCKET_BASE = 'https://api.bitbucket.org/2.0';
 
 const MAX_RETRIES = 3;
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_CAP_MS = 8000;
 
+// ASSUMPTION (not verified live): a step log redirects to S3 — BCLOUD-23937 says a Forge app needed
+// egress to *.s3.amazonaws.com for this endpoint. Any other host is refused (fail closed).
+const LOG_REDIRECT_HOST = /^[a-z0-9.-]+\.s3\.amazonaws\.com$/;
+
 function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function untilAborted(signal) {
+  return new Promise((_, reject) => {
+    if (!signal) return;
+    if (signal.aborted) reject(signal.reason);
+    else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+}
+
+export function logRedirectUrl(location) {
+  let url;
+  try {
+    url = new URL(String(location));
+  } catch {
+    return null;
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const safe = url.protocol === 'https:' && !url.username && !url.password && !isIP(host)
+    && LOG_REDIRECT_HOST.test(host);
+  return safe ? url : null;
 }
 
 // `deps` lets tests inject a fake fetch + a no-op sleep (so retry tests don't actually wait).
@@ -76,9 +103,10 @@ export function createBitbucketAuth(cfg = {}, deps = {}) {
     return Math.min(BACKOFF_BASE_MS * 2 ** attempt, BACKOFF_CAP_MS);
   }
 
-  // segments: array of path segments (each encodeURIComponent'd). opts: { query, method, body, headers }.
+  // segments: array of path segments (each encodeURIComponent'd).
+  // opts: { query, method, body, headers, redirect, signal }.
   async function bbFetch(segments, opts = {}) {
-    const { query = {}, method = 'GET', body, headers = {} } = opts;
+    const { query = {}, method = 'GET', body, headers = {}, redirect, signal } = opts;
     const url = buildUrl(segments, query);
     const fetchOpts = {
       method,
@@ -88,13 +116,16 @@ export function createBitbucketAuth(cfg = {}, deps = {}) {
       fetchOpts.body = typeof body === 'string' ? body : JSON.stringify(body);
       fetchOpts.headers['Content-Type'] = 'application/json';
     }
+    if (redirect) fetchOpts.redirect = redirect;
+    if (signal) fetchOpts.signal = signal;
 
     let attempt = 0;
     // eslint-disable-next-line no-constant-condition
     while (true) {
       const res = await fetchImpl(url, fetchOpts);
       if (shouldRetry(res.status, method) && attempt < MAX_RETRIES) {
-        await sleep(retryDelayMs(res, attempt));
+        await res.body?.cancel().catch(() => {});
+        await Promise.race([sleep(retryDelayMs(res, attempt)), untilAborted(signal)]);
         attempt += 1;
         continue;
       }
@@ -102,10 +133,17 @@ export function createBitbucketAuth(cfg = {}, deps = {}) {
     }
   }
 
+  async function fetchLogRedirect(location, { headers = {}, signal } = {}) {
+    const url = logRedirectUrl(location);
+    if (!url) throw new Error('log redirect refused');
+    return fetchImpl(url.href, { method: 'GET', headers, redirect: 'error', signal });
+  }
+
   return {
     isConfigured,
     authHeader,
     bbFetch,
+    fetchLogRedirect,
     getWorkspace: () => workspace,
     getAccountUuid: () => accountUuid,
     getEmail: () => email,

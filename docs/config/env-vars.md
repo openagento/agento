@@ -33,6 +33,8 @@ CONFIG__{MODULE}__{PATH}
 | `core/client_connection_pool_max_per_tool` | `CONFIG__CORE__CLIENT_CONNECTION_POOL_MAX_PER_TOOL` |
 | `core/server_concurrency_budget` | `CONFIG__CORE__SERVER_CONCURRENCY_BUDGET` |
 | `core/allowed_domains` | `CONFIG__CORE__ALLOWED_DOMAINS` |
+| `bitbucket/pipeline_allowlist` | `CONFIG__BITBUCKET__PIPELINE_ALLOWLIST` (see [modules/bitbucket.md](../modules/bitbucket.md#ci-pipelines-each-capability-opt-in)) |
+| `github/workflow_allowlist` | `CONFIG__GITHUB__WORKFLOW_ALLOWLIST` — set, it makes the GitHub module refuse to operate (agent_view-only field; see [modules/github.md](../modules/github.md#ci-github-actions-each-capability-opt-in)) |
 | `web/launch/max_concurrent` | `CONFIG__WEB__LAUNCH__MAX_CONCURRENT` (panel launch limit per user, see [modules/web.md](../modules/web.md)) |
 
 ### Tool-level fields

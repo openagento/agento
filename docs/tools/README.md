@@ -53,6 +53,20 @@ Discovered by convention from `<module>/toolbox/*.js` files. Each file exports a
 |------|-------------|
 | `outlook_get_message`, `outlook_get_attachment`, `outlook_reply`, `outlook_send_mail`, `outlook_mark_processed`, `outlook_list_thread` (opt-in) | Microsoft 365 / Graph email channel (opt-in; sender/recipient allow-listed; reads bound to the triggering message, or — when `outlook_list_thread` is enabled — to the trigger's own conversation). See [outlook.md](../modules/outlook.md). |
 
+**Bitbucket module** (`src/agento/modules/bitbucket/toolbox/`):
+
+| Tool | Description |
+|------|-------------|
+| `bitbucket_get_pr`, `bitbucket_get_pr_diff`, `bitbucket_get_pr_comments`, `bitbucket_get_pr_activity`, `bitbucket_add_comment`, `bitbucket_resolve_comment`, `bitbucket_set_review`, `bitbucket_create_pr` | Bitbucket Cloud PR review (opt-in; workspace from config, repo allow-listed). |
+| `bitbucket_list_pipelines`, `bitbucket_get_pipeline`, `bitbucket_get_pipeline_log`, `bitbucket_run_pipeline`, `bitbucket_stop_pipeline` | Bitbucket Pipelines (opt-in; run limited by `pipeline_allowlist`, stop only the agent's own runs). See [bitbucket.md](../modules/bitbucket.md). |
+
+**GitHub module** (`src/agento/modules/github/toolbox/`):
+
+| Tool | Description |
+|------|-------------|
+| `github_get_pr`, `github_get_pr_diff`, `github_get_pr_comments`, `github_get_pr_reviews`, `github_add_comment`, `github_resolve_thread`, `github_set_review`, `github_create_pr` | GitHub PR review (opt-in; owner from config, repo allow-listed). |
+| `github_list_workflow_runs`, `github_get_workflow_run`, `github_get_job_log`, `github_run_workflow`, `github_cancel_workflow_run` | GitHub Actions (opt-in; dispatch limited by `workflow_allowlist`, cancel only the agent's own runs). See [github.md](../modules/github.md). |
+
 **Versioned artifacts module** (`src/agento/modules/versioned_artifacts/toolbox/`):
 
 | Tool | Description |
