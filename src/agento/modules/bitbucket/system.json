@@ -5,5 +5,6 @@
   "bitbucket_api_token": {"type": "obscure", "label": "Atlassian API token (encrypted at rest; toolbox-only)", "access": "toolbox_only", "allowEnv": false, "showInDefault": false, "showInWorkspace": false, "showInAgentView": true},
   "bitbucket_account_uuid": {"type": "string", "label": "Agent's Bitbucket account UUID (author.uuid match)"},
   "repo_allowlist": {"type": "string", "label": "Watched repo slugs, bare — no workspace/ prefix (comma-separated; empty blocks all)", "description": "Slugs only, e.g. \"agento,agento-docs\": the workspace comes from bitbucket_workspace, so a \"workspace/repo\" entry matches nothing."},
+  "pipeline_allowlist": {"type": "string", "label": "Custom pipelines the run tool may start (comma-separated; empty allows all)", "description": "Narrows which custom pipelines the run tool may start. Empty allows every custom pipeline of an allow-listed repo. Not a security boundary: the agent can push a branch that changes bitbucket-pipelines.yml."},
   "poll_top": {"type": "integer", "label": "Max open PRs fetched per repo per poll (<=50)"}
 }

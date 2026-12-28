@@ -208,3 +208,56 @@ describe('linkNext', () => {
     expect(linkNext(null)).toBe(false);
   });
 });
+
+describe('createGitHubAuth: CI log support', () => {
+  it('passes redirect and signal through to fetch', async () => {
+    const fetch = vi.fn(async () => okRes());
+    const signal = new AbortController().signal;
+    await createGitHubAuth(CFG, { fetch }).ghFetch(['user'], { redirect: 'manual', signal });
+    expect(fetch.mock.calls[0][1]).toMatchObject({ redirect: 'manual', signal });
+  });
+
+  it.each([
+    ['a rate limit', errRes(429, { 'retry-after': '1' })],
+    ['a 5xx on GET', errRes(502)],
+  ])('stops the wait after %s when the signal aborts', async (_, first) => {
+    const controller = new AbortController();
+    const fetch = vi.fn(async () => first);
+    const pending = createGitHubAuth(CFG, { fetch, sleep: () => new Promise(() => {}) })
+      .ghFetch(['user'], { signal: controller.signal });
+    controller.abort(new Error('log read timed out'));
+    await expect(pending).rejects.toThrow(/timed out/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('exposes isRateLimited', () => {
+    const auth = createGitHubAuth(CFG, { fetch: vi.fn() });
+    expect(auth.isRateLimited(errRes(403, { 'x-ratelimit-remaining': '0' }))).toBe(true);
+    expect(auth.isRateLimited(errRes(403))).toBe(false);
+  });
+
+  it.each([
+    'https://productionresultssa1.blob.core.windows.net/logs/x?sig=1',
+    'https://pipelines.actions.githubusercontent.com/x',
+  ])('follows the log redirect %s with no token and redirect:error', async (location) => {
+    const fetch = vi.fn(async () => okRes());
+    await createGitHubAuth(CFG, { fetch }).fetchLogRedirect(location, { headers: { Range: 'bytes=-5' } });
+    const [url, opts] = fetch.mock.calls[0];
+    expect(url).toBe(location);
+    expect(opts).toMatchObject({ redirect: 'error', headers: { Range: 'bytes=-5' } });
+    expect(JSON.stringify(opts)).not.toMatch(/ghp_secret|Bearer/);
+  });
+
+  it.each([
+    'http://x.blob.core.windows.net/l',
+    'https://u:p@x.blob.core.windows.net/l',
+    'https://blob.core.windows.net.evil.example.com/l',
+    'https://[::1]/l',
+    'https://evil.example.com/l',
+    undefined,
+  ])('refuses the log redirect %j', async (location) => {
+    const fetch = vi.fn();
+    await expect(createGitHubAuth(CFG, { fetch }).fetchLogRedirect(location)).rejects.toThrow(/log redirect refused/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});

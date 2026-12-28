@@ -112,3 +112,51 @@ describe('bitbucket-auth: method-aware retry/backoff', () => {
     expect(fetchMock).toHaveBeenCalledTimes(4); // initial + 3 retries
   });
 });
+
+describe('bitbucket-auth: CI log support', () => {
+  it('passes redirect and signal through to fetch', async () => {
+    const fetchMock = makeFetch([resp(200)]);
+    const auth = createBitbucketAuth(CFG, { fetch: fetchMock, sleep: noSleep });
+    const signal = new AbortController().signal;
+    await auth.bbFetch(['repositories', 'acme', 'api'], { redirect: 'manual', signal });
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: 'manual', signal });
+  });
+
+  it('stops the retry wait when the signal aborts', async () => {
+    const controller = new AbortController();
+    const neverSleep = () => new Promise(() => {});
+    const fetchMock = makeFetch([resp(429), resp(200)]);
+    const auth = createBitbucketAuth(CFG, { fetch: fetchMock, sleep: neverSleep });
+    const pending = auth.bbFetch(['repositories', 'acme', 'api'], { signal: controller.signal });
+    controller.abort(new Error('log read timed out'));
+    await expect(pending).rejects.toThrow(/timed out/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows a log redirect to S3 with no Authorization and redirect:error', async () => {
+    const fetchMock = makeFetch([resp(200)]);
+    const auth = createBitbucketAuth(CFG, { fetch: fetchMock, sleep: noSleep });
+    await auth.fetchLogRedirect('https://bucket.s3.amazonaws.com/log?sig=1', { headers: { Range: 'bytes=-5' } });
+    const [url, opts] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://bucket.s3.amazonaws.com/log?sig=1');
+    expect(opts).toMatchObject({ redirect: 'error', headers: { Range: 'bytes=-5' } });
+    expect(JSON.stringify(opts)).not.toMatch(/Basic|tok-123/);
+  });
+
+  it.each([
+    'http://bucket.s3.amazonaws.com/log',
+    'https://user:pw@bucket.s3.amazonaws.com/log',
+    'https://evil.example.com/log',
+    'https://s3.amazonaws.com.evil.example.com/log',
+    'https://bucket.s3-us-west-2.amazonaws.com/log',
+    'https://bucket.s3.eu-west-1.amazonaws.com/log',
+    'https://1.2.3.4/log',
+    'not a url',
+    null,
+  ])('refuses the log redirect %j', async (location) => {
+    const fetchMock = makeFetch([resp(200)]);
+    const auth = createBitbucketAuth(CFG, { fetch: fetchMock, sleep: noSleep });
+    await expect(auth.fetchLogRedirect(location)).rejects.toThrow(/log redirect refused/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

@@ -1,6 +1,7 @@
 {
   "enabled": false,
   "repo_allowlist": "",
+  "workflow_allowlist": "",
   "poll_top": 20,
   "tools/github_add_comment/sensitive": "1",
   "tools/github_resolve_thread/sensitive": "1",
@@ -9,5 +10,10 @@
   "tools/github_get_pr/sensitive": "0",
   "tools/github_get_pr_diff/sensitive": "0",
   "tools/github_get_pr_comments/sensitive": "0",
-  "tools/github_get_pr_reviews/sensitive": "0"
+  "tools/github_get_pr_reviews/sensitive": "0",
+  "tools/github_list_workflow_runs/sensitive": "0",
+  "tools/github_get_workflow_run/sensitive": "0",
+  "tools/github_get_job_log/sensitive": "0",
+  "tools/github_run_workflow/sensitive": "1",
+  "tools/github_cancel_workflow_run/sensitive": "1"
 }

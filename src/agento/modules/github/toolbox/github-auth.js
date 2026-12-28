@@ -5,6 +5,8 @@
 // The API host is a CONSTANT, never config and never a request field: the toolbox is the one container
 // holding secrets and is reachable from the agent's Docker network, so a caller-chosen origin would
 // make it an SSRF probe. GitHub Enterprise Server is explicitly out of scope (see the plan).
+import { isIP } from 'node:net';
+
 const API_BASE = 'https://api.github.com';
 const GRAPHQL_URL = 'https://api.github.com/graphql';
 const API_VERSION = '2022-11-28';
@@ -33,8 +35,34 @@ const RATE_LIMIT_MIN_WAIT_MS = 60000;
 const RATE_LIMIT_MAX_WAIT_MS = 15000;
 const MAX_RATE_LIMIT_RETRIES = 1;
 
+// A job log answers 302 to a signed URL that expires after 1 minute (GitHub REST "Download job logs
+// for a workflow run"). The docs name no host. ASSUMPTION (not verified live): these Actions storage
+// hosts. Any other host is refused (fail closed).
+const LOG_REDIRECT_HOST_SUFFIXES = ['.blob.core.windows.net', '.actions.githubusercontent.com'];
+
 function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function untilAborted(signal) {
+  return new Promise((_, reject) => {
+    if (!signal) return;
+    if (signal.aborted) reject(signal.reason);
+    else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+}
+
+export function logRedirectUrl(location) {
+  let url;
+  try {
+    url = new URL(String(location));
+  } catch {
+    return null;
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const safe = url.protocol === 'https:' && !url.username && !url.password && !isIP(host)
+    && LOG_REDIRECT_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
+  return safe ? url : null;
 }
 
 // GitHub paginates with a Link header (there is no `next` body field as on Bitbucket).
@@ -170,15 +198,17 @@ export function createGitHubAuth(cfg = {}, deps = {}) {
   }
 
   // segments: array of path segments (each encodeURIComponent'd).
-  // opts: { query, method, body, headers, accept }.
+  // opts: { query, method, body, headers, accept, redirect, signal }.
   async function ghFetch(segments, opts = {}) {
-    const { query = {}, method = 'GET', body, headers = {}, accept } = opts;
+    const { query = {}, method = 'GET', body, headers = {}, accept, redirect, signal } = opts;
     const url = buildUrl(segments, query);
     const fetchOpts = { method, headers: { ...baseHeaders(accept), ...headers } };
     if (body !== undefined) {
       fetchOpts.body = typeof body === 'string' ? body : JSON.stringify(body);
       fetchOpts.headers['Content-Type'] = 'application/json';
     }
+    if (redirect) fetchOpts.redirect = redirect;
+    if (signal) fetchOpts.signal = signal;
 
     let serverErrorAttempts = 0;
     let rateLimitAttempts = 0;
@@ -193,13 +223,18 @@ export function createGitHubAuth(cfg = {}, deps = {}) {
         // shortening the wait is what GitHub bans integrations for. So: give up, let the next tick retry.
         if (waitMs > RATE_LIMIT_MAX_WAIT_MS || rateLimitAttempts >= MAX_RATE_LIMIT_RETRIES) return res;
         rateLimitAttempts += 1;
-        await sleep(waitMs);
+        await res.body?.cancel().catch(() => {});
+        await Promise.race([sleep(waitMs), untilAborted(signal)]);
         continue;
       }
 
       // 5xx may have applied a mutating write before erroring → only retry idempotent GETs.
       if (res.status >= 500 && String(method).toUpperCase() === 'GET' && serverErrorAttempts < MAX_RETRIES) {
-        await sleep(Math.min(BACKOFF_BASE_MS * 2 ** serverErrorAttempts, BACKOFF_CAP_MS));
+        await res.body?.cancel().catch(() => {});
+        await Promise.race([
+          sleep(Math.min(BACKOFF_BASE_MS * 2 ** serverErrorAttempts, BACKOFF_CAP_MS)),
+          untilAborted(signal),
+        ]);
         serverErrorAttempts += 1;
         continue;
       }
@@ -233,10 +268,18 @@ export function createGitHubAuth(cfg = {}, deps = {}) {
     return describeHttpError(res, { redact: [token] });
   }
 
+  async function fetchLogRedirect(location, { headers = {}, signal } = {}) {
+    const url = logRedirectUrl(location);
+    if (!url) throw new Error('log redirect refused');
+    return fetchImpl(url.href, { method: 'GET', headers, redirect: 'error', signal });
+  }
+
   return {
     isConfigured,
     ghFetch,
     ghGraphql,
     describeError,
+    isRateLimited,
+    fetchLogRedirect,
   };
 }

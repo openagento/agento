@@ -1,10 +1,15 @@
 {
   "bitbucket_add_comment": "4c579d30bdf8affad4a0213544c432ebabb71945",
   "bitbucket_create_pr": "285135b8dbe541bc41b0375339cca59cfc34d6b7",
+  "bitbucket_get_pipeline": "d8457b123700ffb24793ee57a680037e7f1ef421",
+  "bitbucket_get_pipeline_log": "fd2553ff228a8f34d903f1a910899c285d1265eb",
   "bitbucket_get_pr": "a9628ee35032418b28a26b20e4a3ede8d204dedb",
   "bitbucket_get_pr_activity": "a9628ee35032418b28a26b20e4a3ede8d204dedb",
   "bitbucket_get_pr_comments": "a9628ee35032418b28a26b20e4a3ede8d204dedb",
   "bitbucket_get_pr_diff": "a9628ee35032418b28a26b20e4a3ede8d204dedb",
+  "bitbucket_list_pipelines": "e17d4b82890662df4e96f92eb96d9696f57d5615",
   "bitbucket_resolve_comment": "a55aac5d9ad83986836903fd1e055d75e3f82799",
-  "bitbucket_set_review": "2a3a2143d82dade7262d098faa3ed94b0f28899b"
+  "bitbucket_run_pipeline": "d112eda01448c52826321a3918ab24b9b424fa19",
+  "bitbucket_set_review": "2a3a2143d82dade7262d098faa3ed94b0f28899b",
+  "bitbucket_stop_pipeline": "d8457b123700ffb24793ee57a680037e7f1ef421"
 }

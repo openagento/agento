@@ -81,7 +81,7 @@ describe('registration: opt-in, names, session isolation', () => {
   it('registers exactly the tools declared in module.json', () => {
     const { tools } = setup();
     expect(Object.keys(tools).sort()).toEqual(DECLARED_TOOLS);
-    expect(DECLARED_TOOLS).toHaveLength(8);
+    expect(DECLARED_TOOLS).toHaveLength(13);
   });
 
   it('registers nothing when no tool is enabled, and only what the predicate allows', () => {

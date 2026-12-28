@@ -30,6 +30,7 @@ workspaces/repos with different credentials).
 | `bitbucket/bitbucket_email` | string | Agent Atlassian account email (Basic-auth username) |
 | `bitbucket/bitbucket_api_token` | **obscure** | Atlassian API token — encrypted at rest, **toolbox-only** (`access: toolbox_only`, `allowEnv: false`, agent_view scope only) |
 | `bitbucket/bitbucket_account_uuid` | string | Agent's Bitbucket account UUID (`author.uuid` match) |
+| `bitbucket/pipeline_allowlist` | string | Comma-separated custom pipeline names `bitbucket_run_pipeline` may start; empty (the default) ⇒ every custom pipeline, see [CI pipelines](#ci-pipelines-each-capability-opt-in) |
 | `bitbucket/repo_allowlist` | string | Comma-separated **bare** repo slugs (`api,web` — never `acme/api`; the workspace comes from `bitbucket_workspace`); **empty ⇒ view skipped** (no scan) |
 | `bitbucket/poll_top` | integer | Max open PRs fetched per repo per poll (clamped 1..50, default 20) |
 
@@ -63,6 +64,10 @@ explicitly:
 - `read:repository:bitbucket` — PR list / diff / commits
 - `read:pullrequest:bitbucket` — read PRs, comments, activity; collaborate (comment/approve)
 - `write:pullrequest:bitbucket` — create PRs, request changes
+- `read:pipeline:bitbucket` — when any CI tool is enabled: the read tools, and also the run tool
+  (it checks for an active run first) and the stop tool (it reads the run's creator first)
+- `write:pipeline:bitbucket` — `bitbucket_run_pipeline` / `bitbucket_stop_pipeline`; only when one of
+  them is enabled
 
 `write:repository:bitbucket` is **not** requested — the channel never writes repo contents via the API;
 pushing commits is the agent's own git identity (see *Security model* below). App-password / OAuth scope
@@ -163,6 +168,53 @@ done
 workspace build; see [identity docs](../config/identity.md)). It is "opt-in" by virtue of that identity
 being configured (no identity ⇒ no push). The Bitbucket API token (REST) and the SSH
 key (git) are different credentials.
+
+## CI pipelines (each capability opt-in)
+
+Five tools for Bitbucket Pipelines. Each is **disabled by default** and gated by its own
+`tools/<name>/is_enabled`. The workspace comes from config and the repo must be in `repo_allowlist`.
+
+| Tool | Capability | Token scope |
+|---|---|---|
+| `bitbucket_list_pipelines` | recent runs, newest first; optional `branch`, `limit` 1..50 (default 10) | `read:pipeline` |
+| `bitbucket_get_pipeline` | one run and its steps (first 100) | `read:pipeline` |
+| `bitbucket_get_pipeline_log` | the end of one step's log, `tail_bytes` (default 65536, max 262144) | `read:pipeline` |
+| `bitbucket_run_pipeline` | start a custom pipeline (`pipelines.custom.<name>`) on a branch | `write:pipeline`, `read:pipeline`, `read:repository` |
+| `bitbucket_stop_pipeline` | stop a run that the agent account started | `write:pipeline`, `read:pipeline` |
+
+Rules the tools apply:
+
+- **Branch names** must be safe git names: `[A-Za-z0-9._/-]`, no `..`, `//`, `@{`, no component that
+  starts with `.` or ends with `.lock`, no leading `-`. The run tool checks that the branch exists first.
+- **`pipeline_allowlist`** (comma-separated custom pipeline names) narrows what the run tool may start.
+  Empty (the default) allows every custom pipeline of an allow-listed repo; a value with no names
+  (`","`) or a missing value refuses every run. It is **not** a security boundary: the agent can push a
+  branch that changes `bitbucket-pipelines.yml`. Set it at the agent_view scope like every key here.
+- **Variables** are a string map: at most 20 keys, key `^[A-Za-z_][A-Za-z0-9_]*$`, value at most 1024
+  bytes. They are always sent with `secured: false`.
+- **No double run:** the run tool refuses when one of the 50 newest runs on the branch may be the same
+  pipeline and is not `COMPLETED`, and refuses when it cannot check. It fails closed: a run is skipped only
+  when its branch, its pipeline (a known non-custom selector type or another custom name) or its
+  `COMPLETED` state is proven. A missing, null, empty or unknown value blocks the start, and an answer
+  with an entry that is not a run object refuses it.
+- **Stop own runs only:** the run's `creator.uuid` must equal `bitbucket_account_uuid`.
+- **Log tail:** the tool sends `Range: bytes=-N` and returns at most N bytes of log. A server that
+  ignores `Range` sends the whole log: the tool keeps only the last N bytes in memory, and the 30 s limit
+  bounds the download time. A redirect is followed once, without the API token, only to an `https` host under
+  `.s3.amazonaws.com` (any other host is refused). The text starts with `[last N bytes]` when it is cut.
+- A 403 names the missing scope. Retries follow the auth layer: a 429 is retried for any method
+  (Bitbucket did not process it); a 5xx is retried only for a GET, so a start or a stop is never sent
+  twice after a server error.
+
+Verified (2026-12-28): Node 22 `fetch` with `redirect: 'manual'` returns the 302 and its `Location`,
+and `Range: bytes=-N` gets a 206 with `Content-Range` (local `node:http` check in `node:22-slim`). The
+log endpoint answers 406 to `Accept: application/json` and needs `*/*` (Atlassian community report).
+**Not yet verified live** (no Bitbucket token in the dev stack): the S3 redirect host (from BCLOUD-23937,
+where a Forge app needed `*.s3.amazonaws.com` egress for this endpoint), the `target.ref_name` list
+filter (the tool also filters in code), and the branch lookup for a name with `/`.
+
+The tools run the branch's own CI file on the CI runner, with the runner's secrets. That risk is
+accepted: see DECISIONS.md D-CI-1.
 
 ## Security model
 

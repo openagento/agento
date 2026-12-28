@@ -7,5 +7,7 @@
   "config.bitbucket_account_uuid.label": "UUID konta Bitbucket agenta (dopasowanie author.uuid)",
   "config.repo_allowlist.label": "Slugi obserwowanych repozytoriów, same — bez prefiksu workspace/ (oddzielone przecinkami; puste blokuje wszystkie)",
   "config.repo_allowlist.description": "Tylko slugi, np. „agento,agento-docs”: workspace pochodzi z bitbucket_workspace, więc wpis „workspace/repo” nie pasuje do niczego.",
+  "config.pipeline_allowlist.label": "Własne pipeline'y, które narzędzie uruchamiania może uruchomić (oddzielone przecinkami; puste pozwala na wszystkie)",
+  "config.pipeline_allowlist.description": "Zawęża, które własne pipeline'y może uruchomić narzędzie uruchamiania. Puste pozwala na każdy własny pipeline repozytorium z listy dozwolonych. To nie jest granica bezpieczeństwa: agent może wypchnąć gałąź, która zmienia bitbucket-pipelines.yml.",
   "config.poll_top.label": "Maks. liczba otwartych PR pobieranych na repozytorium w jednym odpytaniu (<=50)"
 }

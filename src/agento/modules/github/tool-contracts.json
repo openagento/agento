@@ -1,10 +1,15 @@
 {
   "github_add_comment": "d7eabaed74dba89af8fee598545ba2ed9738a3ec",
+  "github_cancel_workflow_run": "fd49934233a091946ce94b64561dedba5e505ee3",
   "github_create_pr": "2093b662c45a284331fab1f7422dd9f9f27b43cd",
+  "github_get_job_log": "2cb61c0a7329032cd8b6c3776850756e994e6619",
   "github_get_pr": "a4ddad9a94717b5ad5db4e558278055a2691f5f2",
   "github_get_pr_comments": "a4ddad9a94717b5ad5db4e558278055a2691f5f2",
   "github_get_pr_diff": "a4ddad9a94717b5ad5db4e558278055a2691f5f2",
   "github_get_pr_reviews": "a4ddad9a94717b5ad5db4e558278055a2691f5f2",
+  "github_get_workflow_run": "fd49934233a091946ce94b64561dedba5e505ee3",
+  "github_list_workflow_runs": "55681d34c63847cf8560b1f98827821288e4026f",
   "github_resolve_thread": "2033a2cbb029479c1ea7c6942a02bd16873246db",
+  "github_run_workflow": "a3478213c96b4f21fe74fb5655c00f4f4a5d16dc",
   "github_set_review": "e9a9bb72cb7162eeca47f38932c116dfd9c52d21"
 }

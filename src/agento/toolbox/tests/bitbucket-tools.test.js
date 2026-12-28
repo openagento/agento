@@ -31,13 +31,14 @@ function ctx(auth, overrides = {}) {
 }
 
 const ALL_TOOLS = [
-  'bitbucket_add_comment', 'bitbucket_create_pr', 'bitbucket_get_pr',
-  'bitbucket_get_pr_activity', 'bitbucket_get_pr_comments', 'bitbucket_get_pr_diff',
-  'bitbucket_resolve_comment', 'bitbucket_set_review',
+  'bitbucket_add_comment', 'bitbucket_create_pr', 'bitbucket_get_pipeline', 'bitbucket_get_pipeline_log',
+  'bitbucket_get_pr', 'bitbucket_get_pr_activity', 'bitbucket_get_pr_comments', 'bitbucket_get_pr_diff',
+  'bitbucket_list_pipelines', 'bitbucket_resolve_comment', 'bitbucket_run_pipeline', 'bitbucket_set_review',
+  'bitbucket_stop_pipeline',
 ];
 
 describe('bitbucket tools: registration + opt-in gating', () => {
-  it('registers all 8 tools when enabled', () => {
+  it('registers all 13 tools when enabled', () => {
     const s = makeServer();
     register(s, ctx(fakeAuth(() => jsonRes({}))));
     expect(Object.keys(s.tools).sort()).toEqual(ALL_TOOLS);
