@@ -327,7 +327,7 @@ def _values(req: Request, body: dict, *, row: dict | None) -> tuple[dict, dict |
     return {**values, **timing}, basis
 
 
-def _upload_ids(req: Request, body: dict) -> list[str] | None | Response:
+def _upload_ids(req: Request, body: dict) -> list[str] | Response | None:
     """``upload_ids``: the FULL wanted file set, in order. Absent: the set is not changed."""
     if "upload_ids" not in body:
         return None
